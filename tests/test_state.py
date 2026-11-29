@@ -601,3 +601,34 @@ def test_many_expired_records_collapse_on_one_save(state_file):
     assert len(_raw_previews(state_file)) == 400
     store.save_preview(_make_preview(), ttl_s=120)
     assert len(_raw_previews(state_file)) == 1
+
+
+def _executed(seconds: int, **overrides) -> PreviewResult:
+    return _aged(seconds, executed_at=datetime.now(timezone.utc), **overrides)
+
+
+def test_executed_record_survives_short_ttl_but_not_a_day(state_file):
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    recent, ancient = _executed(121), _executed(25 * 3600)
+    store.save_preview(recent)
+    store.save_preview(ancient)
+    store.save_preview(_make_preview(), ttl_s=120)
+    previews = _raw_previews(state_file)
+    assert recent.preview_id in previews
+    assert ancient.preview_id not in previews
+
+
+def test_executed_record_with_unparseable_created_at_is_kept(state_file):
+    import json
+
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    store.save_preview(_make_preview())
+    data = json.loads(state_file.read_text())
+    data["previews"]["bad"] = {"created_at": "garbage", "executed_at": "2020-01-01T00:00:00Z"}
+    state_file.write_text(json.dumps(data))
+    store.save_preview(_make_preview(), ttl_s=120)
+    assert "bad" in _raw_previews(state_file)

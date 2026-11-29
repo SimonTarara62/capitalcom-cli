@@ -682,8 +682,11 @@ async def test_execute_guard_lists_failed_daily_limit_check(tmp_path, _restore_c
     assert len(failed) == 1
     assert exc.message == (
         f"Preview {result.preview_id} did not pass its checks and cannot be executed: "
-        f"{failed[0].check}: {failed[0].message}. Fix the cause and create a new preview."
+        f"{failed[0].check}: {failed[0].message.removesuffix('.')}. "
+        "Fix the cause and create a new preview."
     )
+    assert failed[0].message.endswith(".")
+    assert ".. " not in exc.message
     assert exc.details["failed_checks"] == [
         {"check": failed[0].check, "message": failed[0].message}
     ]
@@ -699,7 +702,7 @@ async def test_execute_guard_lists_every_failed_check_in_order(tmp_path, _restor
     preview = PreviewResult(
         normalized_request={"epic": "GOLD"},
         checks=[
-            RiskCheck(check="a", passed=False, message="first"),
+            RiskCheck(check="a", passed=False, message="first."),
             RiskCheck(check="b", passed=True, message="fine"),
             RiskCheck(check="c", passed=False, message="second"),
         ],
@@ -715,7 +718,7 @@ async def test_execute_guard_lists_every_failed_check_in_order(tmp_path, _restor
         "a: first; c: second. Fix the cause and create a new preview."
     )
     assert exc.details["failed_checks"] == [
-        {"check": "a", "message": "first"},
+        {"check": "a", "message": "first."},
         {"check": "c", "message": "second"},
     ]
 
@@ -743,3 +746,66 @@ def test_preview_error_carries_details():
     err = PreviewError("x", ErrorCode.PREVIEW_CHECKS_FAILED, {"k": 1})
     assert err.details == {"k": 1}
     assert err.code == ErrorCode.PREVIEW_CHECKS_FAILED
+
+
+async def test_execute_guard_without_recorded_failed_check(tmp_path, _restore_config):
+    from capital_cli.core.config import get_config
+    from capital_cli.core.errors import ErrorCode, PreviewError
+    from capital_cli.core.models import PreviewResult, RiskCheck
+
+    get_config().cap_allow_trading = True
+    engine = _fresh_engine(tmp_path)
+    preview = PreviewResult(
+        normalized_request={"epic": "GOLD"},
+        checks=[RiskCheck(check="a", passed=True, message="fine")],
+        all_checks_passed=False,
+    )
+    engine.state.save_preview(preview)
+    with pytest.raises(PreviewError) as exc_info:
+        engine.validate_execution_guards(confirm=True, preview_id=preview.preview_id)
+    assert exc_info.value.code == ErrorCode.PREVIEW_CHECKS_FAILED
+    assert exc_info.value.message == (
+        f"Preview {preview.preview_id} did not pass its checks and cannot be executed: "
+        "no failed check was recorded. Fix the cause and create a new preview."
+    )
+    assert exc_info.value.details["failed_checks"] == []
+
+
+async def test_short_ttl_save_does_not_unclaim_a_preview_in_another_process(
+    tmp_path, _restore_config
+):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from capital_cli.core.config import PreviewReuse, get_config
+    from capital_cli.core.errors import ErrorCode, PreviewError
+
+    get_config().cap_preview_reuse = PreviewReuse("block")
+    get_config().cap_preview_cache_ttl_s = 600
+    engine_a = _failed_engine(tmp_path)
+    result = await engine_a.preview_position(_position_request())
+    assert result.all_checks_passed
+    engine_a.claim_preview(result.preview_id)
+
+    path = tmp_path / "state.json"
+    data = json.loads(path.read_text())
+    data["previews"][result.preview_id]["created_at"] = (
+        datetime.now(timezone.utc) - timedelta(seconds=121)
+    ).isoformat()
+    path.write_text(json.dumps(data))
+
+    # Another process with a short TTL saves a preview and prunes.
+    other = _fresh_engine(tmp_path)
+    other.state.save_preview(_position_preview_stub(), ttl_s=120)
+    assert result.preview_id in json.loads(path.read_text())["previews"]
+
+    engine_a._preview_cache.clear()
+    with pytest.raises(PreviewError) as exc_info:
+        engine_a.claim_preview(result.preview_id)
+    assert exc_info.value.code == ErrorCode.PREVIEW_ALREADY_USED
+
+
+def _position_preview_stub():
+    from capital_cli.core.models import PreviewResult
+
+    return PreviewResult(normalized_request={"epic": "GOLD"}, checks=[], all_checks_passed=True)

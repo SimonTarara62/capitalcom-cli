@@ -689,7 +689,10 @@ class RiskEngine:
                 failed = [
                     {"check": c.check, "message": c.message} for c in preview.checks if not c.passed
                 ]
-                listing = "; ".join(f"{f['check']}: {f['message']}" for f in failed)
+                listing = (
+                    "; ".join(f"{f['check']}: {f['message'].removesuffix('.')}" for f in failed)
+                    or "no failed check was recorded"
+                )
                 raise PreviewError(
                     f"Preview {preview_id} did not pass its checks and cannot be executed: "
                     f"{listing}. Fix the cause and create a new preview.",
