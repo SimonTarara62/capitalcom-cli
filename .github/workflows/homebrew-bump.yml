@@ -2,16 +2,25 @@ name: Bump Homebrew formula
 on:
   push:
     tags: ["v*"]
+  # Manual run: re-do a bump for an existing release tag without pushing a new tag.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to bump the formula to (e.g. v0.7.0)"
+        required: true
 
 jobs:
   bump:
     runs-on: ubuntu-latest
     steps:
       - name: Bump capctl in the tap
-        uses: dawidd6/action-homebrew-bump-formula@v3
+        uses: dawidd6/action-homebrew-bump-formula@v11
         with:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           tap: SimonTarara62/homebrew-tap
           formula: capctl
-          tag: ${{ github.ref_name }}
+          tag: ${{ inputs.tag || github.ref_name }}
+          # The tap belongs to the same account, so it cannot be forked: push the
+          # bump branch to the tap itself.
+          no_fork: true
           force: false
