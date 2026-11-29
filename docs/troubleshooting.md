@@ -50,13 +50,17 @@ Add the EPIC to `CAP_ALLOWED_EPICS` in `.env`.
 Previews are valid for 120 seconds. Run the preview command again and
 execute the fresh `preview_id`.
 
-### Exit 8: "Preview ... was already executed"
+### Exit 8: "Preview ... was already executed" / "was already submitted and its outcome is unknown"
+Two messages share this entry: `Preview <id> was already executed (deal
+reference <ref>)` and `Preview <id> was already submitted and its outcome is
+unknown`.
+
 Since 0.7.0 a preview can be executed only once (`CAP_PREVIEW_REUSE=block`,
 the default). Running `execute-position` or `execute-order` again with the same
-`preview_id` is refused without contacting the broker. If the message gives a
+`preview_id` is refused without sending an order. If the message gives a
 deal reference, the order was placed; check `capctl trade positions`. If it says
-the outcome is unknown, the request may have reached the broker (timeout or
-network error): check `trade positions` / `trade orders` before creating a new
+the outcome is unknown, the request may have reached the broker (timeout,
+network error or HTTP 5xx): check `trade positions` / `trade orders` before creating a new
 preview. To trade again, run a new `trade preview-*`. Setting
 `CAP_PREVIEW_REUSE=allow` restores the old repeatable behaviour; use it only if
 you understand that each execute places another order.

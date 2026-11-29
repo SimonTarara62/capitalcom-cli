@@ -14,8 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   another order. Now the first `execute-position` / `execute-order` (CLI) or
   `execute_position` / `execute_working_order` (SDK) claims the preview before
   the order is sent. A repeat is refused with the new error code
-  `PREVIEW_ALREADY_USED` (exit code 8) without touching the broker, the daily
-  order counter or the audit log. Scripts that re-run `execute-*` with the same
+  `PREVIEW_ALREADY_USED` (exit code 8) without sending an order, changing the daily
+  order counter or writing to the audit log. Scripts that re-run `execute-*` with the same
   `preview_id` will now fail; create a new preview for each order. To restore
   the old behaviour set `CAP_PREVIEW_REUSE=allow`.
 - The claim is released only when the broker answered with an HTTP 4xx (the

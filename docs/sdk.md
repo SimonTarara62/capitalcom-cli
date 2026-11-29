@@ -122,10 +122,10 @@ Working orders follow the same shape with `PreviewWorkingOrderRequest` →
 
 A preview is single-use by default. Calling `execute_position` or
 `execute_working_order` a second time with the same `preview_id` raises
-`PreviewError` with code `PREVIEW_ALREADY_USED`, without contacting the broker.
+`PreviewError` with code `PREVIEW_ALREADY_USED`, without sending an order.
 After an execute, the cached `PreviewResult` carries `executed_at` (UTC time of
-the claim) and `deal_reference` (once the broker confirmed the deal; otherwise
-`None`). Set `CAP_PREVIEW_REUSE=allow` to restore the old repeatable behaviour.
+the claim) and `deal_reference` (the `dealReference` the broker returned for the order;
+`None` until then). Set `CAP_PREVIEW_REUSE=allow` to restore the old repeatable behaviour.
 
 A `{"status": "TIMEOUT"}` confirmation is **ambiguous** — the order may have
 landed. There is no broker idempotency key, so never blindly re-run
