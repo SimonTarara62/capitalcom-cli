@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .config import get_config
-from .errors import SessionError
+from .errors import SessionError, UpstreamError
 from .http_client import get_client
 from .models import SessionStatus, SessionTokens
 from .state import get_state_store
@@ -146,7 +146,12 @@ class SessionManager:
                     account_id or self.config.cap_default_account_id or self.selected_account_id
                 )
                 if target_account and target_account != self.account_id:
-                    await self.switch_account(target_account)  # records the selection
+                    # Only an explicit login(account_id=...) becomes the remembered
+                    # selection; a pin (cap_default_account_id) or a re-applied
+                    # selection leaves it as it was.
+                    await self._switch(
+                        target_account, remember=bool(account_id) and target_account == account_id
+                    )
                 if account_id and self.account_id == account_id:
                     # Explicit choice counts only once the broker is on it.
                     self.selected_account_id = account_id
@@ -170,22 +175,35 @@ class SessionManager:
         Returns:
             Response data
         """
+        return await self._switch(account_id, remember=True)
+
+    async def _switch(self, account_id: str, *, remember: bool) -> dict[str, Any]:
+        """PUT /session to ``account_id``; record it as the selection only if ``remember``."""
         if not self.tokens:
             raise SessionError("Not logged in", code="SESSION_NOT_INITIALIZED")
 
         logger.info(f"Switching to account: {account_id}")
 
-        response = await self.client.put(
-            "/session",
-            json={"accountId": account_id},
-        )
+        try:
+            response = await self.client.put(
+                "/session",
+                json={"accountId": account_id},
+            )
+            result: dict[str, Any] = response.json()
+        except UpstreamError as e:
+            # The broker refuses a switch to the account that is already active.
+            if "error.not-different.accountId" not in e.message:
+                raise
+            logger.debug(f"Account {account_id} is already active")
+            result = {}
 
         # Update stored account ID
         self.account_id = account_id
-        self.selected_account_id = account_id
+        if remember:
+            self.selected_account_id = account_id
         self._persist_session()
 
-        return response.json()
+        return result
 
     async def ping(self) -> dict[str, Any]:
         """
@@ -258,7 +276,7 @@ class SessionManager:
         target_account = self.config.cap_default_account_id
         if target_account and target_account != self.account_id:
             logger.info(f"Reconciling active account to {target_account}")
-            await self.switch_account(target_account)
+            await self._switch(target_account, remember=False)
 
     def get_status(self) -> SessionStatus:
         """Get current session status."""

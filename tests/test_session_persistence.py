@@ -110,18 +110,19 @@ async def test_ensure_logged_in_reconciles_account_on_restored_session(tmp_path,
     assert sm.tokens.is_expired() is False
     assert sm.account_id == "ACC_A"
 
-    switched_to: list[str] = []
+    switched_to: list[tuple[str, bool]] = []
 
-    async def fake_switch(account_id: str):
-        switched_to.append(account_id)
+    async def fake_switch(account_id: str, *, remember: bool):
+        switched_to.append((account_id, remember))
         sm.account_id = account_id
         return {}
 
-    monkeypatch.setattr(sm, "switch_account", fake_switch)
+    monkeypatch.setattr(sm, "_switch", fake_switch)
 
     await sm.ensure_logged_in()
 
-    assert switched_to == ["ACC_B"]
+    # The pin is applied but not remembered as the user's selection.
+    assert switched_to == [("ACC_B", False)]
 
 
 def test_corrupt_last_used_at_does_not_brick_cli(tmp_path, monkeypatch):

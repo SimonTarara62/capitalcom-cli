@@ -294,3 +294,151 @@ async def test_non_string_selection_in_record_is_ignored(env):
     sm = session_mod.SessionManager()
     assert sm.tokens is not None
     assert sm.selected_account_id is None
+
+
+# --- a pinned account (CAP_DEFAULT_ACCOUNT_ID / --account) is not remembered ---
+
+
+async def test_pin_without_prior_selection_is_not_remembered(monkeypatch, tmp_path):
+    from capital_cli.core.state import get_state_store
+
+    _env(monkeypatch, tmp_path, default="P")
+    sm = _sm()
+    await sm.login()
+    assert sm.account_id == "P"
+    assert sm.selected_account_id is None
+    rec = get_state_store().load_session("demo")
+    assert rec["account_id"] == "P"
+    assert rec.get("selected_account_id") is None
+
+
+async def test_pin_then_unpinned_process_with_expired_tokens_sends_no_put(monkeypatch, tmp_path):
+    from capital_cli.core.state import get_state_store
+
+    _env(monkeypatch, tmp_path, default="P")
+    sm = _sm()
+    await sm.login()
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+    rec = get_state_store().load_session("demo")
+    get_state_store().save_session(
+        env="demo", cst="C", x_security_token="X", last_used_at=stale,
+        account_id=rec["account_id"], selected_account_id=rec.get("selected_account_id"),
+    )
+    _env(monkeypatch, tmp_path)  # same state file, no pin
+    sm2 = _sm(_Client("A"))
+    assert sm2.tokens is None
+    await sm2.ensure_logged_in()
+    assert sm2.client.puts == []
+    assert sm2.account_id == "A"
+
+
+async def test_pin_keeps_earlier_selection_then_unpinned_relogin_reapplies_it(
+    monkeypatch, tmp_path
+):
+    _env(monkeypatch, tmp_path)
+    sm = _sm()
+    await sm.login()
+    await sm.switch_account("B")
+    _env(monkeypatch, tmp_path, default="P")
+    sm2 = _sm(_Client("A"))
+    assert sm2.selected_account_id == "B"
+    await sm2.login(force=True)
+    assert sm2.account_id == "P"
+    assert sm2.selected_account_id == "B"
+    from capital_cli.core.state import get_state_store
+
+    assert get_state_store().load_session("demo")["selected_account_id"] == "B"
+    _env(monkeypatch, tmp_path)
+    sm3 = _sm(_Client("A"))
+    assert sm3.selected_account_id == "B"
+    await sm3.login(force=True)
+    assert sm3.client.puts == [{"accountId": "B"}]
+    assert sm3.account_id == "B"
+
+
+async def test_live_token_reconcile_with_pin_does_not_record_selection(monkeypatch, tmp_path):
+    from capital_cli.core.state import get_state_store
+
+    _env(monkeypatch, tmp_path, default="P")
+    now = datetime.now(timezone.utc).isoformat()
+    get_state_store().save_session(
+        env="demo", cst="C", x_security_token="X", last_used_at=now, account_id="A"
+    )
+    sm = _sm(_Client("A"))
+    assert sm.tokens is not None
+    await sm.ensure_logged_in()
+    assert sm.client.puts == [{"accountId": "P"}]
+    assert sm.account_id == "P"
+    assert sm.selected_account_id is None
+    assert get_state_store().load_session("demo").get("selected_account_id") is None
+
+
+# --- switching to the account that is already active is not an error ---
+
+
+class _NotDifferentClient(_Client):
+    """Broker that answers PUT /session for the current account with HTTP 400."""
+
+    def __init__(self, broker_account="A", login_reports_account=True, error_text=None):
+        super().__init__(broker_account)
+        self.login_reports_account = login_reports_account
+        self.error_text = error_text or '{"errorCode":"error.not-different.accountId"}'
+
+    async def post(self, path, **_kw):
+        body = {"currentAccountId": self.broker_account} if self.login_reports_account else {}
+        return _Resp(body, {"CST": "C", "X-SECURITY-TOKEN": "X"})
+
+    async def put(self, path, json=None, **_kw):
+        from capital_cli.core.errors import UpstreamError
+
+        self.puts.append(json)
+        if json["accountId"] == self.broker_account:
+            raise UpstreamError(
+                f"HTTP 400: {self.error_text}", status_code=400, response_body=self.error_text
+            )
+        self.broker_account = json["accountId"]
+        return _Resp({"ok": True})
+
+
+async def test_switch_to_already_active_account_is_success(env):
+    from capital_cli.core.state import get_state_store
+
+    sm = _sm(_NotDifferentClient("A"))
+    await sm.login()
+    sm.account_id = "stale"
+    result = await sm.switch_account("A")
+    assert result == {}
+    assert sm.account_id == "A"
+    assert sm.selected_account_id == "A"
+    rec = get_state_store().load_session("demo")
+    assert rec["account_id"] == "A"
+    assert rec["selected_account_id"] == "A"
+
+
+async def test_login_account_id_with_stale_cached_account_is_success(env):
+    client = _NotDifferentClient("B", login_reports_account=False)
+    sm = _sm(client)
+    sm.account_id = "A"  # stale: the broker is already on B
+    await sm.login(account_id="B")
+    assert client.puts == [{"accountId": "B"}]
+    assert sm.account_id == "B"
+    assert sm.selected_account_id == "B"
+
+
+async def test_pinned_switch_to_already_active_account_is_not_remembered(monkeypatch, tmp_path):
+    _env(monkeypatch, tmp_path, default="P")
+    sm = _sm(_NotDifferentClient("P", login_reports_account=False))
+    sm.account_id = "A"
+    await sm.login()
+    assert sm.account_id == "P"
+    assert sm.selected_account_id is None
+
+
+async def test_other_400_on_switch_still_raises(env):
+    from capital_cli.core.errors import UpstreamError
+
+    sm = _sm(_NotDifferentClient("A", error_text='{"errorCode":"error.invalid.accountId"}'))
+    await sm.login()
+    with pytest.raises(UpstreamError):
+        await sm.switch_account("A")
+    assert sm.selected_account_id is None

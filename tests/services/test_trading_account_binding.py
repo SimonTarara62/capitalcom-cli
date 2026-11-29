@@ -96,7 +96,7 @@ async def test_execute_position_on_other_account_is_refused_and_leaves_preview_u
         await TradingService().execute_position("pv-1", confirm=True, wait=False)
     assert exc_info.value.code == ErrorCode.PREVIEW_ACCOUNT_MISMATCH
     assert exc_info.value.message == _message("pv-1")
-    assert [c for c in fake.calls if c[0] == "POST"] == []
+    assert fake.calls == []
     assert _count() == 0
     assert get_risk_engine().get_preview("pv-1").executed_at is None
     assert get_state_store().load_preview("pv-1").executed_at is None  # type: ignore[union-attr]
@@ -151,3 +151,65 @@ async def test_service_preview_records_active_account(env, monkeypatch):
         PreviewPositionRequest(epic="GOLD", direction=Direction.BUY, size=1.0)
     )
     assert result.account_id == "ACC1"
+
+
+async def test_failed_checks_preview_on_other_account_reports_failed_checks(env):
+    fake, session = env
+    get_state_store().save_preview(
+        PreviewResult(
+            preview_id="pv-5",
+            normalized_request=REQUEST,
+            checks=[RiskCheck(check="trading_enabled", passed=False, message="Trading is off.")],
+            all_checks_passed=False,
+            account_id="ACC1",
+        )
+    )
+    session.account_id = "ACC2"
+    with pytest.raises(PreviewError) as exc_info:
+        await TradingService().execute_position("pv-5", confirm=True, wait=False)
+    assert exc_info.value.code == ErrorCode.PREVIEW_CHECKS_FAILED
+    assert fake.calls == []
+    assert _count() == 0
+
+
+# --- a preview executes only as its own kind ---
+
+
+async def test_working_order_preview_cannot_execute_as_position(env):
+    fake, _ = env
+    _seed("pv-6", ORDER_REQUEST, "ACC1")
+    with pytest.raises(PreviewError) as exc_info:
+        await TradingService().execute_position("pv-6", confirm=True, wait=False)
+    assert exc_info.value.code == ErrorCode.INVALID_REQUEST
+    assert exc_info.value.message == (
+        "Preview pv-6 is a working-order preview. Execute it as a working order."
+    )
+    assert [c for c in fake.calls if c[0] == "POST"] == []
+    assert _count() == 0
+    assert get_risk_engine().get_preview("pv-6").executed_at is None
+    assert get_state_store().load_preview("pv-6").executed_at is None  # type: ignore[union-attr]
+
+    data = await TradingService().execute_working_order("pv-6", confirm=True, wait=False)
+    assert data["dealReference"] == "o_ref1"
+    assert fake.calls[-1] == ("POST", "/workingorders")
+    assert _count() == 1
+
+
+async def test_position_preview_cannot_execute_as_working_order(env):
+    fake, _ = env
+    _seed("pv-7", REQUEST, "ACC1")
+    with pytest.raises(PreviewError) as exc_info:
+        await TradingService().execute_working_order("pv-7", confirm=True, wait=False)
+    assert exc_info.value.code == ErrorCode.INVALID_REQUEST
+    assert exc_info.value.message == (
+        "Preview pv-7 is a position preview. Execute it as a position."
+    )
+    assert fake.calls == []
+    assert _count() == 0
+    assert get_risk_engine().get_preview("pv-7").executed_at is None
+    assert get_state_store().load_preview("pv-7").executed_at is None  # type: ignore[union-attr]
+
+    data = await TradingService().execute_position("pv-7", confirm=True, wait=False)
+    assert data["dealReference"] == "o_ref1"
+    assert fake.calls[-1] == ("POST", "/positions")
+    assert _count() == 1

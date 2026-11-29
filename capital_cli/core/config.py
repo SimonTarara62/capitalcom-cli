@@ -6,7 +6,7 @@ import shlex
 import subprocess
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import (
     Field,
@@ -17,7 +17,6 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing_extensions import Self
 
 from .errors import ConfigError, ConfigMissingError
 
@@ -85,6 +84,9 @@ def _resolve_env_file() -> str | None:
         if candidate.is_file():
             return str(candidate)
     return None
+
+
+_ConfigT = TypeVar("_ConfigT", bound="Config")
 
 
 class Config(BaseSettings):
@@ -234,7 +236,7 @@ class Config(BaseSettings):
         if name == "cap_env":
             self._apply_env_limit_defaults()
 
-    def model_copy(self, *, update: Any = None, deep: bool = False) -> Self:
+    def model_copy(self: _ConfigT, *, update: Any = None, deep: bool = False) -> _ConfigT:
         copied = super().model_copy(update=update, deep=deep)
         copied._apply_env_limit_defaults()
         return copied

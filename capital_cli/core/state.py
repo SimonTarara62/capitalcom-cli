@@ -221,7 +221,7 @@ def _is_expired_record(raw: Any, now: datetime, ttl_s: int) -> bool:
     """True when ``raw`` is a preview record old enough to prune.
 
     Unexecuted records go once ``created_at`` is ``ttl_s`` old; executed ones (any
-    truthy ``executed_at``) are kept for ``_EXECUTED_RETENTION_S`` instead.
+    truthy ``executed_at``) are kept for ``max(ttl_s, _EXECUTED_RETENTION_S)``.
     """
     if not isinstance(raw, dict):
         return False
@@ -231,7 +231,7 @@ def _is_expired_record(raw: Any, now: datetime, ttl_s: int) -> bool:
         return False
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
-    limit = _EXECUTED_RETENTION_S if raw.get("executed_at") else ttl_s
+    limit = max(ttl_s, _EXECUTED_RETENTION_S) if raw.get("executed_at") else ttl_s
     return (now - created).total_seconds() >= limit
 
 

@@ -792,3 +792,55 @@ async def test_amend_order_skips_malformed_entries(wired):
         await TradingService().amend_order("D2", body={"level": 1.0}, confirm=True)
     assert ei.value.code == ErrorCode.NOT_FOUND
     assert [c[0] for c in client.calls] == ["GET"]
+
+
+@pytest.mark.parametrize(
+    "utc", [None, "", "2026-12-02", "2026-12-02T11:00", 20261202, "MISSING"]
+)
+async def test_amend_order_refuses_unreported_utc_expiry(wired, utc):
+    wire, _, _ = wired
+    order = {k: v for k, v in ORD.items() if k != "goodTillDateUTC"}
+    if utc != "MISSING":
+        order["goodTillDateUTC"] = utc
+    client, _, _ = wire(
+        responses={
+            "/workingorders": {"workingOrders": [{"workingOrderData": dict(order, dealId="D2")}]}
+        }
+    )
+    with pytest.raises(CapitalCLIError) as ei:
+        await TradingService().amend_order("D2", body={"level": 55.0}, confirm=True, wait=False)
+    assert ei.value.code == ErrorCode.UPSTREAM_ERROR
+    assert ei.value.message == (
+        "Working order D2 has an expiry that the broker did not report in UTC. "
+        "Pass the expiry explicitly to amend this order."
+    )
+    assert [c[0] for c in client.calls] == ["GET"]
+
+
+async def test_amend_order_unreported_utc_expiry_with_explicit_expiry_proceeds(wired):
+    wire, _, _ = wired
+    order = {k: v for k, v in ORD.items() if k != "goodTillDateUTC"}
+    client, _, _ = wire(
+        responses={
+            "/workingorders": {"workingOrders": [{"workingOrderData": dict(order, dealId="D2")}]},
+            "/workingorders/D2": {"dealReference": "o"},
+        }
+    )
+    await TradingService().amend_order(
+        "D2", body={"goodTillDate": "2026-12-03T10:00:00"}, confirm=True, wait=False
+    )
+    assert [c[0] for c in client.calls] == ["GET", "PUT"]
+    assert client.calls[1][2]["json"]["goodTillDate"] == "2026-12-03T10:00:00"
+
+
+async def test_amend_order_good_till_cancelled_without_utc_proceeds(wired):
+    wire, _, _ = wired
+    order = {"orderLevel": 50.0, "timeInForce": "GOOD_TILL_CANCELLED", "dealId": "D2"}
+    client, _, _ = wire(
+        responses={
+            "/workingorders": {"workingOrders": [{"workingOrderData": order}]},
+            "/workingorders/D2": {"dealReference": "o"},
+        }
+    )
+    await TradingService().amend_order("D2", body={"level": 55.0}, confirm=True, wait=False)
+    assert [c[0] for c in client.calls] == ["GET", "PUT"]

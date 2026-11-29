@@ -632,3 +632,13 @@ def test_executed_record_with_unparseable_created_at_is_kept(state_file):
     state_file.write_text(json.dumps(data))
     store.save_preview(_make_preview(), ttl_s=120)
     assert "bad" in _raw_previews(state_file)
+
+
+@pytest.mark.parametrize("age_h,pruned", [(25, False), (49, True)])
+def test_executed_record_kept_for_max_of_ttl_and_retention(age_h, pruned):
+    from capital_cli.core.state import _is_expired_record
+
+    now = datetime.now(timezone.utc)
+    created = now - timedelta(hours=age_h)
+    raw = {"created_at": created.isoformat(), "executed_at": created.isoformat()}
+    assert _is_expired_record(raw, now, 172800) is pruned

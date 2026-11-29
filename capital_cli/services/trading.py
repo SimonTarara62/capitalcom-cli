@@ -28,7 +28,7 @@ from typing import Any
 
 from capital_cli.core.audit import audit_mutation
 from capital_cli.core.config import get_config
-from capital_cli.core.errors import CapitalCLIError, ErrorCode
+from capital_cli.core.errors import CapitalCLIError, ErrorCode, PreviewError
 from capital_cli.core.http_client import get_client
 from capital_cli.core.models import (
     PreviewPositionRequest,
@@ -146,6 +146,21 @@ def _validate_amend(body: dict[str, Any], remove_stop: bool, remove_profit: bool
     return body
 
 
+def _require_preview_kind(risk: RiskEngine, preview_id: str, *, working_order: bool) -> None:
+    """Refuse to execute a preview as the other kind (a working-order preview carries "type")."""
+    is_working_order = "type" in risk.get_preview(preview_id).normalized_request
+    if is_working_order and not working_order:
+        raise PreviewError(
+            f"Preview {preview_id} is a working-order preview. Execute it as a working order.",
+            code=ErrorCode.INVALID_REQUEST,
+        )
+    if working_order and not is_working_order:
+        raise PreviewError(
+            f"Preview {preview_id} is a position preview. Execute it as a position.",
+            code=ErrorCode.INVALID_REQUEST,
+        )
+
+
 async def _submit_claimed_order(
     risk: RiskEngine, preview_id: str, path: str, body: dict[str, Any]
 ) -> dict[str, Any]:
@@ -225,7 +240,7 @@ class TradingService:
     ) -> dict[str, Any]:
         """Execute a previewed position (SIDE EFFECT).
 
-        Sequence: guard -> open-position-limit -> preview -> build -> claim ->
+        Sequence: guard -> preview kind -> open-position-limit -> preview -> build -> claim ->
         POST /positions -> record -> increment -> confirm -> audit.
         """
         sm = get_session_manager()
@@ -235,6 +250,7 @@ class TradingService:
         risk.validate_execution_guards(
             confirm=confirm, preview_id=preview_id, account_id=sm.account_id
         )
+        _require_preview_kind(risk, preview_id, working_order=False)
         # Enforce the max-open-positions safety limit (engine makes no HTTP calls).
         open_positions = (await client.get("/positions")).json().get("positions", [])
         risk.check_open_position_limit(len(open_positions))
@@ -264,7 +280,7 @@ class TradingService:
     ) -> dict[str, Any]:
         """Execute a previewed working order (SIDE EFFECT).
 
-        Sequence: guard -> preview -> build -> claim -> POST /workingorders ->
+        Sequence: guard -> preview kind -> preview -> build -> claim -> POST /workingorders ->
         record -> increment -> confirm -> audit.
         """
         sm = get_session_manager()
@@ -273,6 +289,7 @@ class TradingService:
         risk.validate_execution_guards(
             confirm=confirm, preview_id=preview_id, account_id=sm.account_id
         )
+        _require_preview_kind(risk, preview_id, working_order=True)
         normalized = risk.get_preview(preview_id).normalized_request
         body = build_broker_request(normalized, include_order_fields=True)
         data = await _submit_claimed_order(risk, preview_id, "/workingorders", body)
@@ -427,8 +444,10 @@ class TradingService:
         (from GET /workingorders, picking its ``dealId``; unknown ids raise
         NOT_FOUND) and the level, expiry, stop and take-profit the caller did
         not mention are carried over (see ``merge_amend_body``). ``remove_stop``
-        / ``remove_profit`` explicitly remove that side. Sequence: validate ->
-        guard -> GET -> merge -> PUT /workingorders/{id} -> confirm -> audit.
+        / ``remove_profit`` explicitly remove that side. A good-till-date order
+        whose UTC expiry is not reported is refused unless the caller passes
+        ``goodTillDate``. Sequence: validate -> guard -> GET -> merge ->
+        PUT /workingorders/{id} -> confirm -> audit.
         The result carries the merged body as ``amend_request``.
         """
         body = _validate_amend(body, remove_stop, remove_profit)
@@ -446,6 +465,18 @@ class TradingService:
                 break
         if current is None:
             raise CapitalCLIError(ErrorCode.NOT_FOUND, f"Working order {deal_id} not found.")
+        utc_expiry = current.get("goodTillDateUTC")
+        if (
+            current.get("timeInForce") == "GOOD_TILL_DATE"
+            and "goodTillDate" not in body
+            and not (isinstance(utc_expiry, str) and len(utc_expiry) >= 19)
+        ):
+            # Sending the PUT without an expiry would silently drop it.
+            raise CapitalCLIError(
+                ErrorCode.UPSTREAM_ERROR,
+                f"Working order {deal_id} has an expiry that the broker did not report in UTC. "
+                "Pass the expiry explicitly to amend this order.",
+            )
         merged = merge_amend_body(
             current, body, remove_stop=remove_stop, remove_profit=remove_profit
         )
