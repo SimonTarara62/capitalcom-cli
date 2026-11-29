@@ -78,7 +78,10 @@ cp .env.example .env
 
 Open `.env` in any text editor and fill in the three values from step 2.
 Leave everything else at its default — the defaults are the safe ones:
-**demo environment, trading disabled**.
+**demo environment, trading disabled**. The risk limits (orders
+per day, open positions, trade size) follow the environment when unset, and on
+demo they are roomy enough to try things; see "Limits and how to change them" in
+the [README](../README.md#limits-and-how-to-change-them).
 
 > Treat `.env` like a password. Never commit it, never share it, never
 > paste its contents anywhere. The repository's `.gitignore` already

@@ -150,7 +150,13 @@ class Config(BaseSettings):
         default=PreviewReuse.BLOCK,
         description="Re-executing an already-executed preview: block (default), allow, or ask.",
     )
-    cap_ping_interval_s: int = Field(default=480)
+    cap_ping_interval_s: int = Field(
+        default=480,
+        description=(
+            "Reserved; has no effect. The session is kept alive by logging in again "
+            "when it expires, and the stream sends its own keep-alive."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod

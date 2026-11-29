@@ -312,3 +312,12 @@ def test_model_copy_keeps_subclass_type():
         _env_file=None, cap_api_key="k", cap_identifier="i", cap_api_password="p"
     )
     assert type(cfg.model_copy()) is CapitalComConfig
+
+
+def test_ping_interval_is_still_accepted_and_reserved(monkeypatch):
+    monkeypatch.setenv("CAP_PING_INTERVAL_S", "120")
+    cfg = make()
+    assert cfg.cap_ping_interval_s == 120
+    assert make(cap_ping_interval_s=60).cap_ping_interval_s == 60
+    description = Config.model_fields["cap_ping_interval_s"].description or ""
+    assert "no effect" in description

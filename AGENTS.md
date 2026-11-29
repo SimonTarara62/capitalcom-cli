@@ -36,6 +36,10 @@ credentials:
 CAPCTL_E2E=1 pytest tests/e2e -m e2e -v
 ```
 
+The e2e suite uses a private temporary state file (`CAPCTL_STATE_FILE`), not the
+user's. Its tests clean up in `finally` and never amend or cancel an order or
+position they did not create.
+
 ## Project structure
 
 - `capital_cli/core/` — low-level primitives: config, HTTP client, session,
