@@ -16,10 +16,13 @@ import contextlib
 import json
 import os
 import time
+import uuid
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from pydantic import TypeAdapter
 
 from .errors import CapitalCLIError, ErrorCode
 from .models import PreviewResult
@@ -52,9 +55,10 @@ class StateStore:
         """
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lock = self.path.with_name(self.path.name + ".lock")
+        token = f"{os.getpid()}-{uuid.uuid4().hex}"
         deadline = time.monotonic() + _LOCK_TIMEOUT_S
         while True:
-            if _try_create(lock):
+            if _try_create(lock, token):
                 break
             if _break_stale_lock(lock):
                 continue
@@ -68,8 +72,11 @@ class StateStore:
         try:
             yield
         finally:
+            # Only remove the lock if it is still ours: if it was taken over as
+            # stale, it now belongs to another holder.
             with contextlib.suppress(OSError):
-                lock.unlink()
+                if lock.read_text() == token:
+                    lock.unlink()
 
     def _read(self) -> dict[str, Any]:
         try:
@@ -108,14 +115,19 @@ class StateStore:
 
         Returns ``None`` when this call won the claim (the stored record, or
         ``preview`` itself if none is stored, now carries ``executed_at``).
-        Returns the stored record when it was already claimed.
+        Returns the stored record when it was already claimed. A corrupt
+        stored record that still carries ``executed_at`` is refused too (fail
+        closed), with a refusal record rebuilt from ``preview``.
         """
         with self._locked():
             data = self._read()
             previews = data.setdefault("previews", {})
-            stored = _parse_preview(previews.get(preview.preview_id))
+            raw = previews.get(preview.preview_id)
+            stored = _parse_preview(raw)
             if stored is not None and stored.executed_at is not None:
                 return stored
+            if stored is None and isinstance(raw, dict) and raw.get("executed_at"):
+                return _refusal_from_corrupt(preview, raw, executed_at)
             claimed = (stored or preview).model_copy(update={"executed_at": executed_at})
             previews[preview.preview_id] = json.loads(claimed.model_dump_json())
             self._write(data)
@@ -187,13 +199,38 @@ def _parse_preview(raw: Any) -> PreviewResult | None:
         return None
 
 
-def _try_create(path: Path) -> bool:
-    """Atomically create ``path``; False if it already exists."""
+def _refusal_from_corrupt(
+    preview: PreviewResult, raw: dict[str, Any], executed_at: datetime
+) -> PreviewResult:
+    try:
+        when = TypeAdapter(datetime).validate_python(raw["executed_at"])
+    except Exception:  # noqa: BLE001 - unparseable time: fall back to the claim time
+        when = executed_at
+    ref = raw.get("deal_reference")
+    return preview.model_copy(
+        update={"executed_at": when, "deal_reference": ref if isinstance(ref, str) else None}
+    )
+
+
+def _try_create(path: Path, content: str = "") -> bool:
+    """Atomically create ``path`` holding ``content``; False if it already exists."""
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except (FileExistsError, PermissionError):
-        # Windows raises PermissionError for a file that is pending deletion.
+    except FileExistsError:
         return False
+    except PermissionError:
+        # Windows raises PermissionError for a file that is pending deletion;
+        # anything else (e.g. an unwritable directory) is a real error.
+        if path.exists():
+            return False
+        raise
+    try:
+        os.write(fd, content.encode())
+    except BaseException:
+        os.close(fd)
+        with contextlib.suppress(OSError):
+            path.unlink()
+        raise
     os.close(fd)
     return True
 

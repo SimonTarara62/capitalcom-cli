@@ -340,3 +340,112 @@ def test_lock_file_absent_after_every_write_method(state_file):
     assert not lock.exists()
     store.clear_session()
     assert not lock.exists()
+
+
+# ----- fix round 1 -----
+
+
+def _age(path, seconds: float = 60) -> None:
+    import os
+    import time
+
+    old = time.time() - seconds
+    os.utime(path, (old, old))
+
+
+def test_permission_error_without_lock_file_surfaces_promptly(state_file, monkeypatch):
+    import time
+
+    from capital_cli.core import state as state_mod
+
+    def deny(*args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(state_mod.os, "open", deny)
+    assert not _lock_path(state_file).exists()
+    start = time.monotonic()
+    with pytest.raises(PermissionError) as excinfo:
+        state_mod.StateStore().save_preview(_make_preview())
+    assert time.monotonic() - start < 1.0
+    assert "Remove it" not in str(excinfo.value)
+
+
+def test_corrupt_claimed_record_is_refused_not_overwritten(state_file):
+    import json
+
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    when = "2026-11-29T11:00:00+00:00"
+    bad = {"preview_id": preview.preview_id, "executed_at": when, "deal_reference": "DR-9"}
+    state_file.write_text(json.dumps({"previews": {preview.preview_id: bad}}))
+
+    refused = StateStore().claim_preview(preview, _T1)
+    assert refused is not None
+    assert refused.executed_at == datetime(2026, 11, 29, 11, 0, tzinfo=timezone.utc)
+    assert refused.deal_reference == "DR-9"
+    # The record on disk is untouched.
+    stored = json.loads(state_file.read_text())["previews"][preview.preview_id]
+    assert stored == bad
+
+
+def test_corrupt_claimed_record_with_unparseable_time_uses_argument(state_file):
+    import json
+
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    bad = {"executed_at": "not-a-time", "deal_reference": 7}
+    state_file.write_text(json.dumps({"previews": {preview.preview_id: bad}}))
+
+    refused = StateStore().claim_preview(preview, _T1)
+    assert refused is not None
+    assert refused.executed_at == _T1
+    assert refused.deal_reference is None
+
+
+def test_release_does_not_remove_a_lock_owned_by_someone_else(state_file):
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    lock = _lock_path(state_file)
+    with store._locked():
+        assert lock.read_text() != ""
+        lock.write_text("other-holder-token")
+    assert lock.exists()
+    assert lock.read_text() == "other-holder-token"
+
+
+def test_fresh_break_guard_blocks_takeover_of_stale_lock(state_file, monkeypatch):
+    from capital_cli.core import state as state_mod
+    from capital_cli.core.errors import CapitalCLIError, ErrorCode
+
+    monkeypatch.setattr(state_mod, "_LOCK_TIMEOUT_S", 0.2)
+    lock = _lock_path(state_file)
+    breaker = lock.with_name(lock.name + ".break")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("")
+    _age(lock)
+    breaker.write_text("")
+
+    with pytest.raises(CapitalCLIError) as excinfo:
+        state_mod.StateStore().save_preview(_make_preview())
+    assert excinfo.value.code == ErrorCode.INTERNAL_ERROR
+    assert lock.exists() and breaker.exists()
+
+
+def test_stale_break_guard_and_stale_lock_recover(state_file):
+    from capital_cli.core.state import StateStore
+
+    lock = _lock_path(state_file)
+    breaker = lock.with_name(lock.name + ".break")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("")
+    breaker.write_text("")
+    _age(lock)
+    _age(breaker)
+
+    preview = _make_preview()
+    StateStore().save_preview(preview)
+    assert StateStore().load_preview(preview.preview_id) is not None
+    assert not lock.exists() and not breaker.exists()
