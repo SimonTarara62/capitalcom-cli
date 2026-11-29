@@ -38,6 +38,7 @@ EXIT_CODES: dict[str, int] = {
     ErrorCode.SESSION_EXPIRED: 5,
     ErrorCode.SESSION_NOT_INITIALIZED: 5,
     ErrorCode.AUTH_FAILED: 5,
+    ErrorCode.STREAMING_DISABLED: 5,
     ErrorCode.RATE_LIMITED_LOCAL: 6,
     ErrorCode.BROKER_REJECTED: 7,
     ErrorCode.UPSTREAM_ERROR: 7,

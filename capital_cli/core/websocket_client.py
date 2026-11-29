@@ -11,7 +11,7 @@ import websockets
 from websockets.asyncio.client import ClientConnection
 
 from .config import get_config
-from .errors import SessionError, UpstreamError
+from .errors import ErrorCode, SessionError, UpstreamError
 from .models import OHLCBar, PriceTick
 from .session import get_session_manager
 
@@ -80,7 +80,8 @@ class WebSocketClient:
         """
         if not self.config.cap_ws_enabled:
             raise SessionError(
-                "WebSocket streaming is disabled. Set CAP_WS_ENABLED=true to enable."
+                "WebSocket streaming is disabled. Set CAP_WS_ENABLED=true to enable.",
+                code=ErrorCode.STREAMING_DISABLED,
             )
 
         # Ensure we have valid session tokens
