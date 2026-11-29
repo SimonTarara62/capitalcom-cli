@@ -394,3 +394,34 @@ def test_execute_refused_repeat_exits_8(runner, mock_trade, monkeypatch, cmd):
     assert result.stdout == ""
     assert "PREVIEW_ALREADY_USED" in result.stderr
     assert "already executed" in result.stderr
+
+
+def test_preview_position_increment_hint_and_suggested_size(runner, mock_trade, monkeypatch):
+    sm = MagicMock()
+    sm.ensure_logged_in = AsyncMock()
+    monkeypatch.setattr("capital_cli.services.trading.get_session_manager", lambda: sm)
+    preview = MagicMock()
+    preview.preview_id = "PV1"
+    preview.normalized_request = {}
+    preview.checks = [
+        MagicMock(
+            model_dump=lambda: {
+                "check": "size",
+                "passed": False,
+                "message": "Size 0.0015 is not a multiple of the broker increment 0.001. "
+                "Nearest valid size is 0.002.",
+            }
+        )
+    ]
+    preview.all_checks_passed = False
+    preview.estimated_entry = None
+    preview.estimated_risk_notes = None
+    preview.suggested_size = 0.002
+    risk = MagicMock()
+    risk.preview_position = AsyncMock(return_value=preview)
+    monkeypatch.setattr("capital_cli.services.trading.get_risk_engine", lambda: risk)
+
+    result = runner.invoke(app, ["--json", "trade", "preview-position", "GOLD", "BUY", "0.0015"])
+    data = json.loads(result.stdout)
+    assert data["suggested_size"] == 0.002
+    assert "Re-run with --auto-normalize-size to use 0.002." in data["checks"][0]["message"]

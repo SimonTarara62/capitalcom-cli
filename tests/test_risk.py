@@ -36,7 +36,8 @@ def test_misaligned_size_fails_without_opt_in():
     effective, check = _validate(0.055, increment=0.01, auto=False)
     assert check.passed is False
     assert effective == 0.055
-    assert "--auto-normalize-size" in check.message
+    assert "Nearest valid size is 0.06" in check.message
+    assert "--" not in check.message
 
 
 def test_misaligned_size_rounds_only_with_opt_in():

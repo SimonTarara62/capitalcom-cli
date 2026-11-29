@@ -63,7 +63,7 @@ class AccountService:
         """
         config = get_config()
         if config.cap_env.value != "demo":
-            raise ValueError("Demo top-up is only available with --demo / CAP_ENV=demo.")
+            raise ValueError("Demo top-up is only available on the demo environment (CAP_ENV=demo).")
         if config.cap_require_explicit_confirm and not confirm:
             raise ConfirmRequiredError()
         await get_session_manager().ensure_logged_in()

@@ -106,7 +106,7 @@ class ConfirmRequiredError(CapitalCLIError):
 
     def __init__(
         self,
-        message: str = "Explicit confirmation required — pass --yes to proceed.",
+        message: str = "Explicit confirmation required.",
     ) -> None:
         super().__init__(ErrorCode.CONFIRM_REQUIRED, message)
 

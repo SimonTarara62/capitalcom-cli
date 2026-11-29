@@ -39,10 +39,17 @@ def _parse_order_type(order_type: str) -> WorkingOrderType:
 
 
 def _preview_payload(preview: Any) -> dict[str, Any]:
+    checks = [c.model_dump() for c in preview.checks]
+    suggested = getattr(preview, "suggested_size", None)
+    if suggested is not None:
+        for c in checks:
+            if c["check"] == "size" and not c["passed"]:
+                c["message"] += f" Re-run with --auto-normalize-size to use {suggested}."
     return {
         "preview_id": preview.preview_id,
         "normalized_request": preview.normalized_request,
-        "checks": [c.model_dump() for c in preview.checks],
+        "checks": checks,
+        "suggested_size": suggested,
         "all_checks_passed": preview.all_checks_passed,
         "estimated_entry": preview.estimated_entry,
         "estimated_risk_notes": preview.estimated_risk_notes,
@@ -110,9 +117,7 @@ def position(
 @app.command()
 def orders(
     ctx: typer.Context,
-    limit: int | None = typer.Option(
-        None, "--limit", "-n", min=1, help="Show at most N orders."
-    ),
+    limit: int | None = typer.Option(None, "--limit", "-n", min=1, help="Show at most N orders."),
 ) -> None:
     """List working orders."""
     out = ctx.obj.out

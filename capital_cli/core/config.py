@@ -359,7 +359,7 @@ def get_config() -> Config:
                 hint = (
                     f"Missing/invalid credentials: {missing}. "
                     "Set CAP_API_KEY, CAP_IDENTIFIER, CAP_API_PASSWORD (see .env.example), "
-                    "or pass --env-file PATH."
+                    "or point CAP_ENV_FILE at a credentials file."
                 )
                 raise ConfigMissingError(hint) from exc
             hint = f"Invalid configuration: {exc.errors()[0]['msg']}"

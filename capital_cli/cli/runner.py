@@ -86,7 +86,10 @@ def run(
         raise typer.Exit(code=EXIT_CODES[ErrorCode.INVALID_REQUEST]) from exc
     except CapitalCLIError as exc:
         logger.debug("%s failed (%s) in %.0f ms", name, exc.code, _elapsed_ms())
-        out.error(exc.code, exc.message)
+        message = exc.message
+        if exc.code == ErrorCode.CONFIRM_REQUIRED and "--yes" not in message:
+            message += " Pass --yes to proceed."
+        out.error(exc.code, message)
         raise typer.Exit(code=EXIT_CODES.get(exc.code, 1)) from exc
     except KeyboardInterrupt:
         out.note("Interrupted.")

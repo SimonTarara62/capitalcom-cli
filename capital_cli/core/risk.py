@@ -104,7 +104,11 @@ class RiskEngine:
             return RiskCheck(
                 check="daily_order_limit",
                 passed=False,
-                message=f"Daily order limit reached ({self.config.cap_max_orders_per_day})",
+                message=(
+                    f"Daily order limit reached ({count}/{self.config.cap_max_orders_per_day} "
+                    "today, resets at 00:00 UTC). "
+                    "The limit is set by CAP_MAX_ORDERS_PER_DAY."
+                ),
             )
 
         return RiskCheck(
@@ -133,53 +137,91 @@ class RiskEngine:
         *,
         auto_normalize: bool,
     ) -> tuple[float, RiskCheck]:
+        """Validate the requested size (see ``_validate_size_detail``)."""
+        effective, check, _ = self._validate_size_detail(
+            size, min_size, max_size, increment, auto_normalize=auto_normalize
+        )
+        return effective, check
+
+    def _validate_size_detail(
+        self,
+        size: float,
+        min_size: float,
+        max_size: float,
+        increment: float,
+        *,
+        auto_normalize: bool,
+    ) -> tuple[float, RiskCheck, float | None]:
         """Validate the requested size against broker dealing rules WITHOUT silently
         changing it.
 
-        Returns (effective_size, check). The effective size equals the requested
+        Returns (effective_size, check, suggested_size). ``suggested_size`` is the
+        nearest valid size, set only when the check failed solely because of the
+        increment. The effective size equals the requested
         size, except that increment misalignment is rounded ONLY when auto_normalize
         is True. Sizes below the broker minimum or above the broker maximum always
         fail (they are never silently clamped to the boundary).
         """
         if size < min_size:
-            return size, RiskCheck(
-                check="size",
-                passed=False,
-                message=f"Size {size} is below the broker minimum {min_size}. Use at least {min_size}.",
+            return (
+                size,
+                RiskCheck(
+                    check="size",
+                    passed=False,
+                    message=f"Size {size} is below the broker minimum {min_size}. Use at least {min_size}.",
+                ),
+                None,
             )
         if size > max_size:
-            return size, RiskCheck(
-                check="size",
-                passed=False,
-                message=f"Size {size} is above the broker maximum {max_size}. Use at most {max_size}.",
+            return (
+                size,
+                RiskCheck(
+                    check="size",
+                    passed=False,
+                    message=f"Size {size} is above the broker maximum {max_size}. Use at most {max_size}.",
+                ),
+                None,
             )
+        valid = RiskCheck(check="size", passed=True, message=f"Size {size} is valid.")
         # Guard the increment math: a missing/zero/negative/non-finite increment
         # means "no increment constraint", so the size passes as-is.
         if not math.isfinite(increment) or increment <= 0:
-            return size, RiskCheck(check="size", passed=True, message=f"Size {size} is valid.")
+            return size, valid, None
         rounded = round(size / increment) * increment
         tol = max(increment * 1e-4, 1e-9)
         if abs(rounded - size) <= tol:
-            return size, RiskCheck(check="size", passed=True, message=f"Size {size} is valid.")
+            return size, valid, None
         if not auto_normalize:
-            return size, RiskCheck(
-                check="size",
-                passed=False,
-                message=(
-                    f"Size {size} is not a multiple of the broker increment {increment}. "
-                    f"Nearest valid size is {rounded}. Re-run with --auto-normalize-size to use {rounded}."
+            return (
+                size,
+                RiskCheck(
+                    check="size",
+                    passed=False,
+                    message=(
+                        f"Size {size} is not a multiple of the broker increment {increment}. "
+                        f"Nearest valid size is {rounded}."
+                    ),
                 ),
+                rounded if min_size <= rounded <= max_size else None,
             )
         if rounded < min_size or rounded > max_size:
-            return size, RiskCheck(
-                check="size",
-                passed=False,
-                message=f"Size {size} rounds to {rounded}, outside the broker range [{min_size}, {max_size}].",
+            return (
+                size,
+                RiskCheck(
+                    check="size",
+                    passed=False,
+                    message=f"Size {size} rounds to {rounded}, outside the broker range [{min_size}, {max_size}].",
+                ),
+                None,
             )
-        return rounded, RiskCheck(
-            check="size",
-            passed=True,
-            message=f"Size normalized from {size} to {rounded} (increment {increment}).",
+        return (
+            rounded,
+            RiskCheck(
+                check="size",
+                passed=True,
+                message=f"Size normalized from {size} to {rounded} (increment {increment}).",
+            ),
+            None,
         )
 
     def check_open_position_limit(self, count: int) -> None:
@@ -303,7 +345,7 @@ class RiskEngine:
         min_size_increment = _extract_rule_value(dealing_rules, "minSizeIncrement", 0.1)
 
         # Check 4: Validate size against broker dealing rules (no silent changes)
-        effective_size, size_check = self._validate_size(
+        effective_size, size_check, suggested_size = self._validate_size_detail(
             request.size,
             min_deal_size,
             max_deal_size,
@@ -316,17 +358,25 @@ class RiskEngine:
                 normalized_request={"requested_size": request.size},
                 checks=checks,
                 all_checks_passed=False,
+                suggested_size=suggested_size,
             )
 
         # Check 5: Max size policy (position vs working-order limit, per caller)
         if effective_size > size_policy_limit:
-            checks.append(
-                RiskCheck(
-                    check=size_policy_label,
-                    passed=False,
-                    message=f"Size {effective_size} exceeds policy limit {size_policy_limit}",
-                )
+            setting = (
+                "CAP_MAX_WORKING_ORDER_SIZE"
+                if size_policy_label == "max_working_order_size"
+                else "CAP_MAX_POSITION_SIZE"
             )
+            message = (
+                f"Size {effective_size} exceeds the limit of {size_policy_limit} set by {setting}."
+            )
+            if min_deal_size > size_policy_limit:
+                message += (
+                    f" The broker minimum for {request.epic} is {min_deal_size}, "
+                    f"so {request.epic} cannot be traded under this limit."
+                )
+            checks.append(RiskCheck(check=size_policy_label, passed=False, message=message))
             return PreviewResult(
                 normalized_request={},
                 checks=checks,

@@ -79,3 +79,16 @@ def test_init_state_applies_env_overrides(monkeypatch, tmp_path):
     # init_state writes os.environ directly; scrub so later tests are unaffected.
     for var in ("CAP_ENV", "CAP_DEFAULT_ACCOUNT_ID"):
         os.environ.pop(var, None)
+
+
+def test_run_adds_yes_hint_for_confirm_required(capsys):
+    from capital_cli.core.errors import ConfirmRequiredError
+
+    out = Output(json_mode=False)
+
+    async def _do():
+        raise ConfirmRequiredError()
+
+    with pytest.raises(typer.Exit):
+        run(out, _do)
+    assert "Explicit confirmation required. Pass --yes to proceed." in capsys.readouterr().err
