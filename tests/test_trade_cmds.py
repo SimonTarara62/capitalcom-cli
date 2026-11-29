@@ -300,13 +300,26 @@ def test_amend_position_no_fields_is_usage_error(runner, mock_trade, monkeypatch
 
 def test_amend_position_remove_stop_flag_reaches_service(runner, mock_trade, monkeypatch):
     _arm_execution(monkeypatch)
+    current = MagicMock()
+    current.json = MagicMock(
+        return_value={
+            "position": {
+                "dealId": "D1",
+                "direction": "BUY",
+                "stopLevel": 90.0,
+                "profitLevel": 120.0,
+            },
+            "market": {"bid": 100.0, "offer": 101.0},
+        }
+    )
+    mock_trade.get = AsyncMock(return_value=current)
     mock_trade.put.return_value.json.return_value = {"dealReference": "o_a"}
     result = runner.invoke(
         app, ["trade", "amend-position", "D1", "--remove-stop", "--yes", "--no-wait"]
     )
     assert result.exit_code == 0
     mock_trade.put.assert_awaited_once()
-    assert mock_trade.put.await_args.kwargs["json"] == {}
+    assert mock_trade.put.await_args.kwargs["json"] == {"profitLevel": 120.0}
 
 
 def test_amend_position_remove_stop_with_stop_level_is_exit_2(runner, mock_trade, monkeypatch):
@@ -331,6 +344,11 @@ def test_amend_order_remove_profit_with_profit_level_is_exit_2(runner, mock_trad
 
 def test_amend_position_with_yes(runner, mock_trade, monkeypatch):
     _arm_execution(monkeypatch)
+    current = MagicMock()
+    current.json = MagicMock(
+        return_value={"position": {"dealId": "D1", "direction": "BUY"}, "market": {}}
+    )
+    mock_trade.get = AsyncMock(return_value=current)
     mock_trade.put.return_value.json.return_value = {"dealReference": "o_a"}
     result = runner.invoke(
         app,

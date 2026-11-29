@@ -65,7 +65,8 @@ def merge_amend_body(
 
     - Stop untouched: ``stopLevel`` is carried; a trailing stop is instead sent
       as ``trailingStop`` plus ``stopDistance`` (its distance from
-      ``close_price``) when the close price is known. A current guaranteed stop
+      ``close_price``) when the close price is known, unless the caller passes
+      ``trailingStop=False`` (then the fixed ``stopLevel`` is kept). A current guaranteed stop
       is carried unless the caller sets ``guaranteedStop``.
     - Stop changed: the caller's keys are sent; ``trailingStop`` is carried only
       when the new stop is distance-based.
@@ -87,7 +88,7 @@ def merge_amend_body(
             if (
                 current.get("trailingStop") is True
                 and close_price is not None
-                and "trailingStop" not in body
+                and body.get("trailingStop") is not False
             ):
                 merged["trailingStop"] = True
                 merged["stopDistance"] = round(abs(close_price - stop_level), 10)
@@ -375,9 +376,17 @@ class TradingService:
         await sm.ensure_logged_in()
         risk.validate_execution_guards(confirm=confirm)
         current_data = (await client.get(f"/positions/{deal_id}")).json()
-        current = current_data.get("position") or {}
-        market = current_data.get("market") or {}
-        close_price = market.get("bid" if current.get("direction") == "BUY" else "offer")
+        current = current_data.get("position") if isinstance(current_data, dict) else None
+        if not isinstance(current, dict) or not current:
+            raise CapitalCLIError(ErrorCode.NOT_FOUND, f"Position {deal_id} not found.")
+        market = current_data.get("market")
+        market = market if isinstance(market, dict) else {}
+        direction = current.get("direction")
+        close_price = (
+            market.get("bid")
+            if direction == "BUY"
+            else (market.get("offer") if direction == "SELL" else None)
+        )
         merged = merge_amend_body(
             current,
             body,
@@ -431,8 +440,8 @@ class TradingService:
         listing = (await client.get("/workingorders")).json()
         current: dict[str, Any] | None = None
         for item in listing.get("workingOrders") or []:
-            wod = item.get("workingOrderData") or {}
-            if wod.get("dealId") == deal_id:
+            wod = item.get("workingOrderData") if isinstance(item, dict) else None
+            if isinstance(wod, dict) and wod.get("dealId") == deal_id:
                 current = wod
                 break
         if current is None:

@@ -18,8 +18,13 @@ from typing import Any
 
 import pytest
 
-from capital_cli.core.errors import ConfirmRequiredError, RiskLimitError
-from capital_cli.services.trading import TradingService
+from capital_cli.core.errors import (
+    CapitalCLIError,
+    ConfirmRequiredError,
+    ErrorCode,
+    RiskLimitError,
+)
+from capital_cli.services.trading import TradingService, merge_amend_body
 
 
 class _FakeResp:
@@ -177,7 +182,9 @@ def wired(monkeypatch):
 
 async def test_list_positions_limit(wired):
     wire, _, _ = wired
-    client, session, _ = wire(responses={"/positions": {"positions": [{"i": i} for i in range(5)]}})
+    client, session, _ = wire(
+        responses={"/positions": {"positions": [{"i": i} for i in range(5)]}}
+    )
     out = await TradingService().list_positions(limit=2)
     assert session.logged_in == 1
     assert client.calls[0] == ("GET", "/positions", {})
@@ -186,7 +193,9 @@ async def test_list_positions_limit(wired):
 
 async def test_list_positions_no_limit(wired):
     wire, _, _ = wired
-    client, _, _ = wire(responses={"/positions": {"positions": [{"i": i} for i in range(5)]}})
+    client, _, _ = wire(
+        responses={"/positions": {"positions": [{"i": i} for i in range(5)]}}
+    )
     out = await TradingService().list_positions()
     assert len(out["positions"]) == 5
 
@@ -229,7 +238,9 @@ async def test_execute_position_blocked_without_confirm(wired):
 async def test_execute_position_blocked_at_open_limit(wired):
     wire, audited, _ = wired
     risk = _FakeRisk(limit_raises=RiskLimitError("limit reached"))
-    client, _, _ = wire(risk=risk, responses={"/positions": {"positions": [{"position": {}}]}})
+    client, _, _ = wire(
+        risk=risk, responses={"/positions": {"positions": [{"position": {}}]}}
+    )
     with pytest.raises(RiskLimitError):
         await TradingService().execute_position("PV1", confirm=True)
     # Open positions were fetched and the limit was checked; no POST/increment/audit.
@@ -385,7 +396,16 @@ async def test_cancel_order_blocked_without_confirm(wired):
 async def test_amend_position_happy_path(wired):
     wire, audited, _ = wired
     risk = _FakeRisk()
-    client, _, _ = wire(risk=risk, responses={"/positions/D1": {"dealReference": "o_a"}})
+    client, _, _ = wire(
+        risk=risk,
+        responses={
+            "/positions/D1": {
+                "position": {"dealId": "D1", "direction": "BUY"},
+                "market": {"bid": 1.0},
+                "dealReference": "o_a",
+            }
+        },
+    )
     await TradingService().amend_position("D1", body={"stopLevel": 100.0}, confirm=True)
     put = client.calls[-1]
     assert put[0] == "PUT"
@@ -423,9 +443,6 @@ async def test_amend_position_blocked_without_confirm(wired):
 
 
 # ----- amend: keep what the caller did not mention -----
-
-from capital_cli.core.errors import CapitalCLIError, ErrorCode  # noqa: E402
-from capital_cli.services.trading import merge_amend_body  # noqa: E402
 
 
 def _m(current, body, remove_stop=False, remove_profit=False, close_price=None):
@@ -686,4 +703,92 @@ async def test_amend_order_unknown_is_not_found(wired):
         await TradingService().amend_order("D9", body={"level": 1.0}, confirm=True)
     assert ei.value.code == ErrorCode.NOT_FOUND
     assert ei.value.message == "Working order D9 not found."
+    assert [c[0] for c in client.calls] == ["GET"]
+
+
+def test_merge_trailing_untouched_caller_trailing_true_sends_distance():
+    cur = {"stopLevel": 90.0, "trailingStop": True}
+    assert _m(cur, {"trailingStop": True}, close_price=100.0) == {
+        "trailingStop": True,
+        "stopDistance": 10.0,
+    }
+
+
+def test_merge_trailing_untouched_caller_trailing_false_keeps_fixed_stop():
+    cur = {"stopLevel": 90.0, "trailingStop": True}
+    assert _m(cur, {"trailingStop": False}, close_price=100.0) == {
+        "stopLevel": 90.0,
+        "trailingStop": False,
+    }
+
+
+def test_merge_flags_only_with_non_trailing_stop():
+    cur = {"stopLevel": 90.0, "trailingStop": False, "guaranteedStop": False}
+    assert _m(cur, {"guaranteedStop": True}) == {"stopLevel": 90.0, "guaranteedStop": True}
+    assert _m(cur, {"trailingStop": True}) == {"stopLevel": 90.0, "trailingStop": True}
+
+
+def test_merge_zero_levels_are_carried():
+    assert _m({"stopLevel": 0.0, "profitLevel": 0.0}, {"guaranteedStop": True}) == {
+        "stopLevel": 0.0,
+        "profitLevel": 0.0,
+        "guaranteedStop": True,
+    }
+    assert _m({"orderLevel": 0.0}, {"stopLevel": 1.0})["level"] == 0.0
+
+
+def test_merge_stop_distance_replaces_old_level_when_not_trailing():
+    cur = {"stopLevel": 90.0, "trailingStop": False}
+    assert _m(cur, {"stopDistance": 5.0}) == {"stopDistance": 5.0}
+
+
+@pytest.mark.parametrize(
+    "direction,expected",
+    [("BUY", 9.0), ("SELL", 8.0), (None, None), ("HOLD", None)],
+)
+async def test_amend_position_close_price_by_direction(wired, direction, expected):
+    wire, _, _ = wired
+    position = {"dealId": "D1", "stopLevel": 91.0, "trailingStop": True}
+    if direction:
+        position["direction"] = direction
+    client, _, _ = wire(
+        responses={
+            "/positions/D1": {
+                "position": position,
+                "market": {"bid": 100.0, "offer": 99.0},
+                "dealReference": "o",
+            }
+        }
+    )
+    await TradingService().amend_position("D1", body={"profitLevel": 1.0}, confirm=True, wait=False)
+    sent = client.calls[1][2]["json"]
+    if expected is None:
+        assert sent == {"stopLevel": 91.0, "profitLevel": 1.0}
+    else:
+        assert sent == {"trailingStop": True, "stopDistance": expected, "profitLevel": 1.0}
+
+
+@pytest.mark.parametrize("payload", [{}, {"position": None}, {"position": {}}, {"position": []}])
+async def test_amend_position_unreadable_current_is_not_found(wired, payload):
+    wire, _, _ = wired
+    client, _, _ = wire(responses={"/positions/D1": payload})
+    with pytest.raises(CapitalCLIError) as ei:
+        await TradingService().amend_position("D1", body={"profitLevel": 1.0}, confirm=True)
+    assert ei.value.code == ErrorCode.NOT_FOUND
+    assert ei.value.message == "Position D1 not found."
+    assert [c[0] for c in client.calls] == ["GET"]
+
+
+async def test_amend_order_skips_malformed_entries(wired):
+    wire, _, _ = wired
+    client, _, _ = wire(
+        responses={
+            "/workingorders": {
+                "workingOrders": [None, "x", {}, {"workingOrderData": None}]
+            }
+        }
+    )
+    with pytest.raises(CapitalCLIError) as ei:
+        await TradingService().amend_order("D2", body={"level": 1.0}, confirm=True)
+    assert ei.value.code == ErrorCode.NOT_FOUND
     assert [c[0] for c in client.calls] == ["GET"]
