@@ -461,3 +461,55 @@ def test_order_definitely_not_accepted_rule():
     assert rule(SessionError("x")) is False
     assert rule(RuntimeError("x")) is False
     assert rule(asyncio.CancelledError()) is False
+
+
+def _two_engines_sharing_state(tmp_path):
+    engine_a = _claim_engine(tmp_path)
+    pid = _saved_preview(engine_a)
+    engine_b = _claim_engine(tmp_path)
+    engine_b._preview_cache[pid] = engine_a._preview_cache[pid].model_copy()
+    return engine_a, engine_b, pid
+
+
+def test_other_engine_unclaimed_cache_refused_by_store_with_reference(tmp_path):
+    from capital_cli.core.errors import PreviewError
+
+    a, b, pid = _two_engines_sharing_state(tmp_path)
+    a.claim_preview(pid)
+    a.record_preview_execution(pid, "o_r")
+    assert b._preview_cache[pid].executed_at is None
+    with pytest.raises(PreviewError) as exc:
+        b.claim_preview(pid)
+    assert exc.value.code == "PREVIEW_ALREADY_USED"
+    assert exc.value.message == _known_msg(pid, "o_r")
+    assert b._preview_cache[pid].executed_at is None
+
+
+def test_other_engine_unclaimed_cache_refused_by_store_outcome_unknown(tmp_path):
+    from capital_cli.core.errors import PreviewError
+
+    a, b, pid = _two_engines_sharing_state(tmp_path)
+    a.claim_preview(pid)
+    with pytest.raises(PreviewError) as exc:
+        b.claim_preview(pid)
+    assert exc.value.code == "PREVIEW_ALREADY_USED"
+    assert exc.value.message == _unknown_msg(pid)
+
+
+def test_release_swallows_store_errors_and_claim_stays(tmp_path):
+    from capital_cli.core.errors import PreviewError
+
+    engine = _claim_engine(tmp_path)
+    pid = _saved_preview(engine)
+    engine.claim_preview(pid)
+    real_release = engine.state.release_preview_claim
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    engine.state.release_preview_claim = boom
+    engine.release_preview_claim(pid)
+    engine.state.release_preview_claim = real_release
+    with pytest.raises(PreviewError) as exc:
+        _claim_engine(tmp_path).claim_preview(pid)
+    assert exc.value.code == "PREVIEW_ALREADY_USED"

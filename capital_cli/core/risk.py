@@ -473,7 +473,7 @@ class RiskEngine:
         return claimed
 
     def release_preview_claim(self, preview_id: str) -> None:
-        """Clear a claim after the broker definitely did not accept the order."""
+        """Clear a claim after the broker definitely did not accept the order (best effort)."""
         if not self.config.preview_single_use:
             return
         cached = self._preview_cache.get(preview_id)
@@ -481,7 +481,11 @@ class RiskEngine:
             self._preview_cache[preview_id] = cached.model_copy(
                 update={"executed_at": None, "deal_reference": None}
             )
-        self.state.release_preview_claim(preview_id)
+        try:
+            self.state.release_preview_claim(preview_id)
+        except (OSError, CapitalCLIError) as e:
+            # Best effort: the stored claim stays, which fails closed.
+            logger.warning(f"Could not release claim for preview {preview_id}: {e}")
 
     def record_preview_execution(self, preview_id: str, deal_reference: str | None) -> None:
         """Remember the broker deal reference on a claimed preview (best effort).
