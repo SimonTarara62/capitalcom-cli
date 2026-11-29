@@ -39,7 +39,7 @@ Or point at a file with `--env-file /path/to/.env`.
 | 5 | Authentication/session failure |
 | 6 | Local rate limit exceeded |
 | 7 | Broker / upstream API error |
-| 8 | Preview not found, expired, or failed checks |
+| 8 | Preview not found, expired, already used, or failed checks |
 | 130 | Interrupted (Ctrl-C) |
 
 Branch on them directly:
@@ -71,6 +71,12 @@ capctl --json trade positions   # did the position appear?
 capctl --json trade orders      # or did a working order land?
 # Only retry execute-* if neither shows the intended order.
 ```
+
+Previews are single-use by default, so a retry of the same `preview_id` is
+refused with `PREVIEW_ALREADY_USED` (exit code 8) instead of placing a second
+order. If the message says the outcome is unknown, the order may have landed:
+reconcile with `trade positions` / `trade orders` before creating a new
+preview. If it names a deal reference, the order was already executed.
 
 The same applies to `close`/`cancel`/`amend-*`: re-check `trade positions` /
 `trade orders` to see whether the mutation already took effect.

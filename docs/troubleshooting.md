@@ -14,7 +14,7 @@
 | 5 | Authentication | Wrong credentials or expired session — see below |
 | 6 | Local rate limit | You're sending commands too fast; wait a second |
 | 7 | Broker / upstream | Capital.com rejected the request (market closed, insufficient funds, outage) |
-| 8 | Preview problem | Preview id wrong, older than 2 minutes, or its checks failed |
+| 8 | Preview problem | Preview id wrong, older than 2 minutes, already executed, or its checks failed |
 
 ## Common problems
 
@@ -50,6 +50,17 @@ Add the EPIC to `CAP_ALLOWED_EPICS` in `.env`.
 Previews are valid for 120 seconds. Run the preview command again and
 execute the fresh `preview_id`.
 
+### Exit 8: "Preview ... was already executed"
+Since 0.7.0 a preview can be executed only once (`CAP_PREVIEW_REUSE=block`,
+the default). Running `execute-position` or `execute-order` again with the same
+`preview_id` is refused without contacting the broker. If the message gives a
+deal reference, the order was placed; check `capctl trade positions`. If it says
+the outcome is unknown, the request may have reached the broker (timeout or
+network error): check `trade positions` / `trade orders` before creating a new
+preview. To trade again, run a new `trade preview-*`. Setting
+`CAP_PREVIEW_REUSE=allow` restores the old repeatable behaviour; use it only if
+you understand that each execute places another order.
+
 ### Exit 7 on execute: market closed / rejected
 Stock and commodity markets have trading hours; try a 24/7 market like
 `BTCUSD` to verify your setup, or retry during market hours. The
@@ -71,6 +82,12 @@ credentials.
 ### Streaming shows no ticks
 Quiet markets tick rarely outside their trading hours. Try `BTCUSD`, which
 trades around the clock.
+
+### "State file is locked: ..."
+State-file updates are serialised with a lock file next to the state file.
+capctl waits up to 10 seconds for it; a lock older than 5 seconds is treated as
+left behind and removed automatically. If you still see this message, remove the
+lock file named in it, provided no other capctl process is running.
 
 ### Where is my state stored?
 Trade previews, the daily order counter, and (by default) the cached

@@ -6,6 +6,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-29
+
+### Changed
+- **Trade previews are now single-use by default.** Before 0.7.0 a `preview_id`
+  could be executed repeatedly until it expired (120 s), and each call placed
+  another order. Now the first `execute-position` / `execute-order` (CLI) or
+  `execute_position` / `execute_working_order` (SDK) claims the preview before
+  the order is sent. A repeat is refused with the new error code
+  `PREVIEW_ALREADY_USED` (exit code 8) without touching the broker, the daily
+  order counter or the audit log. Scripts that re-run `execute-*` with the same
+  `preview_id` will now fail; create a new preview for each order. To restore
+  the old behaviour set `CAP_PREVIEW_REUSE=allow`.
+- The claim is released only when the broker answered with an HTTP 4xx (the
+  order was definitely not accepted), or when the local rate limiter refused to
+  send the request. After a timeout, network error or 5xx the preview stays
+  used: reconcile with `trade positions` / `trade orders`, then create a new
+  preview.
+
+### Added
+- `CAP_PREVIEW_REUSE` setting: `block` (default), `allow`, or `ask` (reserved
+  for interactive hosts; treated as `block` here). The value is
+  case-insensitive; anything else is a configuration error.
+- `PreviewResult.executed_at` and `PreviewResult.deal_reference`.
+- `preview_reuse` in `capctl doctor` and in `RiskPolicy`.
+- Error code `PREVIEW_ALREADY_USED`.
+
+### Fixed
+- State-file updates from concurrent `capctl` processes are now serialised with
+  a lock file, so parallel commands no longer overwrite each other's changes.
+
 ## [0.6.2] - 2026-06-15
 
 ### Added
@@ -138,7 +168,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Persistent state for trade previews and the daily order counter.
 - Documentation: getting-started, use cases, troubleshooting, contributing.
 
-[Unreleased]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.6.1...v0.6.2
 [0.4.0]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.2.0...v0.3.0

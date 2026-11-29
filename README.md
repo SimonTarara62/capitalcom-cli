@@ -158,6 +158,7 @@ Main settings and their defaults:
 | `CAP_MAX_ORDERS_PER_DAY` | `20` | Daily order counter |
 | `CAP_REQUIRE_EXPLICIT_CONFIRM` | `true` | Mutations need `--yes` |
 | `CAP_DRY_RUN` | `false` | Block all executions regardless of other flags |
+| `CAP_PREVIEW_REUSE` | `block` | `block`: a preview can be executed once · `allow`: repeatable until it expires · `ask`: reserved for interactive hosts, same as `block` |
 | `CAP_DEFAULT_ACCOUNT_ID` | (none) | Account selected after login |
 | `CAP_PERSIST_SESSION` | `true` | Cache short-lived session tokens in the state file so back-to-back commands reuse one login (avoids HTTP 429); set `false` to keep tokens in-process only |
 | `CAP_HTTP_TIMEOUT_S` | `15` | HTTP timeout |
@@ -295,7 +296,7 @@ capctl trade amend-position DEAL_ID --stop-level 2300 --profit-level 2450 --yes
 capctl trade amend-order DEAL_ID --level 2310 --good-till 2026-08-01T00:00:00 --yes
 ```
 
-Previews expire after 120 seconds. Execution commands wait for broker confirmation by default (`--no-wait` to skip; `--timeout` to tune).
+Previews expire after 120 seconds. A preview is single-use by default: executing the same `preview_id` again fails with `PREVIEW_ALREADY_USED` (set `CAP_PREVIEW_REUSE=allow` to change this). Execution commands wait for broker confirmation by default (`--no-wait` to skip; `--timeout` to tune).
 
 ### Watchlists
 
@@ -419,7 +420,7 @@ read-only, preview→execute, streaming, and risk-policy examples.
 | 5 | Authentication/session failure |
 | 6 | Local rate limit exceeded |
 | 7 | Broker / upstream API error |
-| 8 | Preview not found, expired, or failed checks |
+| 8 | Preview not found, expired, already used, or failed checks |
 | 130 | Interrupted (Ctrl-C) |
 
 ## Safety model
@@ -433,6 +434,7 @@ Trade execution must pass **all** of these gates, in order:
    - EPIC is in `CAP_ALLOWED_EPICS`
    - size within `CAP_MAX_POSITION_SIZE`, normalized to the broker's min/max/increment dealing rules
    - daily order counter under `CAP_MAX_ORDERS_PER_DAY`
+5. The preview has not been executed before (`CAP_PREVIEW_REUSE=block`, the default)
 
 There is no way to skip the preview step for positions and working orders — `execute-*` commands only accept a `preview_id`.
 
