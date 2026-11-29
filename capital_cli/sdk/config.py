@@ -15,4 +15,6 @@ class CapitalComConfig(Config):
     @classmethod
     def from_env(cls) -> CapitalComConfig:
         base = get_config()
+        # The dump carries limit_sources, so unset limits keep following the
+        # environment default in the copy.
         return cls.model_validate(base.model_dump())

@@ -171,3 +171,230 @@ async def test_alerts_keep_open_yields_all_crossings(wired):
     ]
 
     assert len(out) == 2
+
+
+# ---------------------------------------------------------------------------
+# STREAMING_DISABLED and portfolio_snapshots
+# ---------------------------------------------------------------------------
+
+_DISABLED_MSG = "WebSocket streaming is disabled. Set CAP_WS_ENABLED=true to enable."
+_ROW_KEYS = {
+    "deal_id",
+    "epic",
+    "direction",
+    "size",
+    "open_level",
+    "current_price",
+    "pnl",
+    "currency",
+}
+
+
+def _enable_ws(monkeypatch) -> None:
+    from capital_cli.core.config import reset_config
+
+    monkeypatch.setenv("CAP_WS_ENABLED", "true")
+    reset_config()
+
+
+def _pos(deal, epic, direction, size, level, upl, bid, offer):
+    return {
+        "position": {
+            "dealId": deal,
+            "direction": direction,
+            "size": size,
+            "level": level,
+            "upl": upl,
+            "currency": "USD",
+        },
+        "market": {"epic": epic, "bid": bid, "offer": offer},
+    }
+
+
+@pytest.mark.asyncio
+async def test_connect_disabled_has_streaming_disabled_code():
+    from capital_cli.core.errors import SessionError
+    from capital_cli.core.websocket_client import WebSocketClient
+
+    with pytest.raises(SessionError) as exc:
+        await WebSocketClient().connect()
+    assert exc.value.code == "STREAMING_DISABLED"
+    assert _DISABLED_MSG in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_prices_surfaces_streaming_disabled(monkeypatch):
+    from capital_cli.core.errors import SessionError
+    from capital_cli.core.websocket_client import WebSocketClient
+
+    monkeypatch.setattr(
+        "capital_cli.services.streaming.get_session_manager", lambda: _FakeSession()
+    )
+    monkeypatch.setattr("capital_cli.services.streaming.get_websocket_client", WebSocketClient)
+    with pytest.raises(SessionError) as exc:
+        [t async for t in StreamService().prices(["GOLD"], duration=1.0)]
+    assert exc.value.code == "STREAMING_DISABLED"
+
+
+class _SnapWS:
+    """Fake client that lets a script run between ticks."""
+
+    def __init__(self, ticks: list[PriceTick]) -> None:
+        self._ticks = ticks
+        self.subscribe_calls: list[list[str]] = []
+        self.on_tick: list[Any] = []
+
+    async def __aenter__(self) -> _SnapWS:
+        return self
+
+    async def __aexit__(self, *a: Any) -> None:
+        return None
+
+    async def subscribe(self, epics: list[str]) -> None:
+        self.subscribe_calls.append(list(epics))
+
+    async def stream(self, duration: float = 300.0):
+        for i, t in enumerate(self._ticks):
+            if i < len(self.on_tick) and self.on_tick[i]:
+                self.on_tick[i]()
+            yield t
+
+
+class _FakeTrading:
+    def __init__(self, reads: list[list[dict[str, Any]]]) -> None:
+        self.reads = reads
+        self.calls = 0
+
+    async def list_positions(self, **kw: Any) -> dict[str, Any]:
+        data = self.reads[min(self.calls, len(self.reads) - 1)]
+        self.calls += 1
+        return {"positions": data}
+
+
+def _tick(epic, bid, offer, ts="2026-06-12T00:00:00Z"):
+    return PriceTick(epic=epic, bid=bid, offer=offer, timestamp=ts)
+
+
+@pytest.fixture
+def snap_env(monkeypatch, wired):
+    _enable_ws(monkeypatch)
+    clock = {"t": 0.0}
+    monkeypatch.setattr("capital_cli.services.streaming._monotonic", lambda: clock["t"])
+
+    def _setup(ws, reads):
+        wired(ws)
+        trading = _FakeTrading(reads)
+        monkeypatch.setattr("capital_cli.services.streaming.TradingService", lambda: trading)
+        return trading
+
+    return clock, _setup
+
+
+@pytest.mark.asyncio
+async def test_portfolio_snapshots_disabled_raises_before_http(monkeypatch):
+    from capital_cli.core.errors import SessionError
+
+    called = []
+
+    class _T:
+        async def list_positions(self, **kw):
+            called.append(1)
+            return {"positions": []}
+
+    monkeypatch.setattr("capital_cli.services.streaming.TradingService", _T)
+    with pytest.raises(SessionError) as exc:
+        [s async for s in StreamService().portfolio_snapshots(duration=1.0)]
+    assert exc.value.code == "STREAMING_DISABLED"
+    assert called == []
+
+
+@pytest.mark.asyncio
+async def test_portfolio_snapshots_no_positions_never_connects(snap_env):
+    _, setup = snap_env
+
+    class _Boom(_SnapWS):
+        async def __aenter__(self):
+            raise AssertionError("must not connect")
+
+    setup(_Boom([]), [[]])
+    out = [s async for s in StreamService().portfolio_snapshots(duration=1.0)]
+    assert out == []
+
+
+@pytest.mark.asyncio
+async def test_portfolio_snapshots_prices_pnl_and_throttle(snap_env):
+    clock, setup = snap_env
+    first = [
+        _pos("d1", "ETHUSD", "BUY", 2, 3000.0, 5.0, 3010.0, 3011.0),
+        _pos("d2", "BTCUSD", "SELL", 1, 60000.0, -2.0, 60100.0, 60110.0),
+    ]
+    later = [
+        _pos("d1", "ETHUSD", "BUY", 2, 3000.0, 7.5, 3020.0, 3021.0),
+        _pos("d2", "BTCUSD", "SELL", 1, 60000.0, -1.5, 60090.0, 60095.0),
+    ]
+    ws = _SnapWS(
+        [
+            _tick("ETHUSD", 3020.0, 3021.0),  # throttled (t=0)
+            _tick("BTCUSD", 60090.0, 60095.0),  # throttled (t=0)
+            _tick("ETHUSD", 3025.0, 3026.0),  # after interval
+        ]
+    )
+    ws.on_tick = [None, None, lambda: clock.update(t=6.0)]
+    trading = setup(ws, [first, later])
+
+    out = [s async for s in StreamService().portfolio_snapshots(duration=1.0, interval=5.0)]
+
+    assert len(out) == 2
+    assert ws.subscribe_calls == [["ETHUSD", "BTCUSD"]]
+    s0, s1 = out
+    by0 = {r["epic"]: r for r in s0.positions}
+    assert by0["ETHUSD"]["current_price"] == 3010.0  # market bid of the read
+    assert by0["BTCUSD"]["current_price"] == 60110.0  # market offer of the read
+    assert s0.total_pnl == 3.0
+    by1 = {r["epic"]: r for r in s1.positions}
+    assert by1["ETHUSD"]["current_price"] == 3025.0  # tick bid for BUY
+    assert by1["BTCUSD"]["current_price"] == 60095.0  # tick offer for SELL
+    assert by1["ETHUSD"]["pnl"] == 7.5
+    assert s1.total_pnl == 6.0
+    for r in s1.positions:
+        assert set(r) == _ROW_KEYS
+    assert by1["ETHUSD"]["deal_id"] == "d1"
+    assert by1["ETHUSD"]["open_level"] == 3000.0
+    assert by1["ETHUSD"]["currency"] == "USD"
+    assert s1.timestamp.endswith("Z")
+    assert trading.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_portfolio_snapshots_new_and_closed_positions(snap_env):
+    clock, setup = snap_env
+    eth = _pos("d1", "ETHUSD", "BUY", 1, 3000.0, 1.0, 3010.0, 3011.0)
+    btc = _pos("d2", "BTCUSD", "SELL", 1, 60000.0, 2.0, 60100.0, 60110.0)
+    gold = _pos("d3", "GOLD", "BUY", 1, 2000.0, 3.0, 2001.0, 2002.0)
+    ws = _SnapWS([_tick("ETHUSD", 3012.0, 3013.0), _tick("ETHUSD", 3014.0, 3015.0)])
+    ws.on_tick = [lambda: clock.update(t=10.0), lambda: clock.update(t=20.0)]
+    setup(ws, [[eth, btc], [eth, gold], [gold]])
+
+    out = [s async for s in StreamService().portfolio_snapshots(duration=1.0, interval=5.0)]
+
+    assert [sorted(r["epic"] for r in s.positions) for s in out] == [
+        ["BTCUSD", "ETHUSD"],
+        ["ETHUSD", "GOLD"],
+        ["GOLD"],
+    ]
+    assert ws.subscribe_calls == [["ETHUSD", "BTCUSD"], ["GOLD"]]
+
+
+@pytest.mark.asyncio
+async def test_portfolio_snapshots_empty_after_all_closed(snap_env):
+    clock, setup = snap_env
+    eth = _pos("d1", "ETHUSD", "BUY", 1, 3000.0, 1.0, 3010.0, 3011.0)
+    ws = _SnapWS([_tick("ETHUSD", 3012.0, 3013.0)])
+    ws.on_tick = [lambda: clock.update(t=10.0)]
+    setup(ws, [[eth], []])
+
+    out = [s async for s in StreamService().portfolio_snapshots(duration=1.0, interval=5.0)]
+
+    assert len(out) == 2
+    assert out[1].positions == []
+    assert out[1].total_pnl == 0.0

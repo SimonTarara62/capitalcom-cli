@@ -137,3 +137,19 @@ def test_doctor_json_preview_reuse_allow(runner, mock_doctor_ok, monkeypatch):
 def test_doctor_human_shows_preview_reuse(runner, mock_doctor_ok):
     result = runner.invoke(app, ["doctor"])
     assert "preview_reuse" in result.stdout
+
+
+def test_doctor_json_reports_limits_and_sources(runner, mock_doctor_ok):
+    result = runner.invoke(app, ["--json", "doctor"])
+    assert result.exit_code == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert payload["max_orders_per_day"] == 200
+    assert payload["max_position_size"] == 100000.0
+    assert payload["max_working_order_size"] == 100000.0
+    assert payload["max_open_positions"] == 10
+    assert payload["limit_sources"] == {
+        "cap_max_orders_per_day": "default",
+        "cap_max_open_positions": "default",
+        "cap_max_position_size": "default",
+        "cap_max_working_order_size": "default",
+    }

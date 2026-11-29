@@ -18,7 +18,7 @@ import os
 import time
 import uuid
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,11 @@ from .models import PreviewResult
 _LOCK_STALE_S = 5.0
 _LOCK_TIMEOUT_S = 10.0
 _LOCK_POLL_S = 0.01
+# A record that was claimed for execution is the only thing refusing a second
+# execution, and the preview TTL is per-process configuration, so such records
+# outlive any TTL and are pruned only after this long.
+_EXECUTED_RETENTION_S = 86400
+_DATETIME = TypeAdapter(datetime)
 
 
 def _default_state_path() -> Path:
@@ -96,10 +101,19 @@ class StateStore:
 
     # ----- previews -----
 
-    def save_preview(self, preview: PreviewResult) -> None:
+    def save_preview(self, preview: PreviewResult, *, ttl_s: int | None = None) -> None:
+        """Store ``preview``; with ``ttl_s``, also drop records at least that old.
+
+        Records that are not dicts or lack a parseable ``created_at`` are left
+        alone, and the preview being saved is never pruned.
+        """
         with self._locked():
             data = self._read()
             previews = data.setdefault("previews", {})
+            if ttl_s is not None:
+                now = datetime.now(timezone.utc)
+                for key in [k for k, raw in previews.items() if _is_expired_record(raw, now, ttl_s)]:
+                    del previews[key]
             previews[preview.preview_id] = json.loads(preview.model_dump_json())
             self._write(data)
 
@@ -168,12 +182,14 @@ class StateStore:
     # ----- session tokens (issue #10) -----
 
     def save_session(self, *, env: str, cst: str, x_security_token: str,
-                     last_used_at: str, account_id: str | None) -> None:
+                     last_used_at: str, account_id: str | None,
+                     selected_account_id: str | None = None) -> None:
         with self._locked():
             data = self._read()
             data["session"] = {
                 "env": env, "cst": cst, "x_security_token": x_security_token,
                 "last_used_at": last_used_at, "account_id": account_id,
+                "selected_account_id": selected_account_id,
             }
             self._write(data)
 
@@ -201,11 +217,29 @@ def _parse_preview(raw: Any) -> PreviewResult | None:
         return None
 
 
+def _is_expired_record(raw: Any, now: datetime, ttl_s: int) -> bool:
+    """True when ``raw`` is a preview record old enough to prune.
+
+    Unexecuted records go once ``created_at`` is ``ttl_s`` old; executed ones (any
+    truthy ``executed_at``) are kept for ``max(ttl_s, _EXECUTED_RETENTION_S)``.
+    """
+    if not isinstance(raw, dict):
+        return False
+    try:
+        created = _DATETIME.validate_python(raw["created_at"])
+    except Exception:  # noqa: BLE001 - unparseable or missing: not ours to prune
+        return False
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    limit = max(ttl_s, _EXECUTED_RETENTION_S) if raw.get("executed_at") else ttl_s
+    return (now - created).total_seconds() >= limit
+
+
 def _refusal_from_corrupt(
     preview: PreviewResult, raw: dict[str, Any], executed_at: datetime
 ) -> PreviewResult:
     try:
-        when = TypeAdapter(datetime).validate_python(raw["executed_at"])
+        when = _DATETIME.validate_python(raw["executed_at"])
     except Exception:  # noqa: BLE001 - unparseable time: fall back to the claim time
         when = executed_at
     ref = raw.get("deal_reference")

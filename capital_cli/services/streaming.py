@@ -16,11 +16,69 @@ the ``async for`` body triggers the generator's ``aclose()`` which unwinds the
 
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
+from typing import Any
 
-from capital_cli.core.models import OHLCBar, PriceTick, StreamAlert
+from capital_cli.core.config import get_config
+from capital_cli.core.errors import ErrorCode, SessionError
+from capital_cli.core.models import OHLCBar, PortfolioSnapshot, PriceTick, StreamAlert
 from capital_cli.core.session import get_session_manager
 from capital_cli.core.websocket_client import get_websocket_client
+from capital_cli.services.trading import TradingService
+
+_MAX_EPICS = 40
+
+
+def _monotonic() -> float:
+    """Clock used for the snapshot interval throttle (patched in tests)."""
+    return time.monotonic()
+
+
+def _to_float(value: Any) -> float | None:
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _snapshot_rows(
+    raw_positions: list[dict[str, Any]], latest: dict[str, PriceTick]
+) -> list[dict[str, Any]]:
+    """Flatten broker positions into snapshot rows with price and P&L."""
+    rows: list[dict[str, Any]] = []
+    for item in raw_positions:
+        pos = item.get("position", {}) or {}
+        market = item.get("market", {}) or {}
+        epic = market.get("epic")
+        if not epic:
+            continue
+        direction = pos.get("direction")
+        side = "bid" if direction == "BUY" else "offer"
+        tick = latest.get(epic)
+        price = getattr(tick, side) if tick is not None else _to_float(market.get(side))
+        rows.append(
+            {
+                "deal_id": pos.get("dealId"),
+                "epic": epic,
+                "direction": direction,
+                "size": _to_float(pos.get("size")) or 0.0,
+                "open_level": _to_float(pos.get("level")) or 0.0,
+                "current_price": price,
+                "pnl": _to_float(pos.get("upl")),
+                "currency": pos.get("currency"),
+            }
+        )
+    return rows
+
+
+def _make_snapshot(rows: list[dict[str, Any]]) -> PortfolioSnapshot:
+    return PortfolioSnapshot(
+        positions=rows,
+        total_pnl=sum(r["pnl"] for r in rows if r["pnl"] is not None),
+        timestamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+    )
 
 
 class StreamService:
@@ -69,6 +127,56 @@ class StreamService:
             await ws.subscribe(epics)
             async for tick in ws.stream(duration=duration):
                 yield tick
+
+    async def portfolio_snapshots(
+        self, *, duration: float = 300.0, interval: float = 5.0
+    ) -> AsyncIterator[PortfolioSnapshot]:
+        """Yield portfolio snapshots (price and P&L per open position).
+
+        The first snapshot is yielded immediately; later ones at most once per
+        ``interval`` seconds as ticks arrive. Each snapshot re-reads the open
+        positions so P&L is the broker's own figure and opened/closed positions
+        appear/disappear. Ends at once when there are no open positions.
+        """
+        if not get_config().cap_ws_enabled:
+            raise SessionError(
+                "WebSocket streaming is disabled. Set CAP_WS_ENABLED=true to enable.",
+                code=ErrorCode.STREAMING_DISABLED,
+            )
+        trading = TradingService()
+        raw = (await trading.list_positions()).get("positions", [])
+        if not _snapshot_rows(raw, {}):
+            return
+        await get_session_manager().ensure_logged_in()
+        ws = get_websocket_client()
+        latest: dict[str, PriceTick] = {}
+        subscribed: list[str] = []
+
+        async def _sync_subscriptions(rows: list[dict[str, Any]]) -> None:
+            new = [
+                e
+                for e in dict.fromkeys(r["epic"] for r in rows)
+                if e not in subscribed and len(subscribed) < _MAX_EPICS
+            ]
+            if new:
+                new = new[: _MAX_EPICS - len(subscribed)]
+                await ws.subscribe(new)
+                subscribed.extend(new)
+
+        async with ws:
+            rows = _snapshot_rows(raw, latest)
+            await _sync_subscriptions(rows)
+            yield _make_snapshot(rows)
+            last_emit = _monotonic()
+            async for tick in ws.stream(duration=duration):
+                latest[tick.epic] = tick
+                if _monotonic() - last_emit < interval:
+                    continue
+                raw = (await trading.list_positions()).get("positions", [])
+                rows = _snapshot_rows(raw, latest)
+                await _sync_subscriptions(rows)
+                yield _make_snapshot(rows)
+                last_emit = _monotonic()
 
     async def alerts(
         self,

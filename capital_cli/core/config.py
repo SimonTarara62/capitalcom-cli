@@ -6,8 +6,16 @@ import shlex
 import subprocess
 from enum import Enum
 from pathlib import Path
+from typing import Any, TypeVar
 
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .errors import ConfigError, ConfigMissingError
@@ -32,6 +40,33 @@ class PreviewReuse(str, Enum):
     ASK = "ask"
 
 
+# Risk limits whose default depends on CAP_ENV. Live stays strict; demo is usable.
+LIMIT_FIELDS: tuple[str, ...] = (
+    "cap_max_orders_per_day",
+    "cap_max_open_positions",
+    "cap_max_position_size",
+    "cap_max_working_order_size",
+)
+ENV_LIMIT_DEFAULTS: dict[CapEnv, dict[str, float]] = {
+    CapEnv.LIVE: {
+        "cap_max_orders_per_day": 20,
+        "cap_max_open_positions": 3,
+        "cap_max_position_size": 1.0,
+        "cap_max_working_order_size": 1.0,
+    },
+    CapEnv.DEMO: {
+        "cap_max_orders_per_day": 200,
+        "cap_max_open_positions": 10,
+        "cap_max_position_size": 100000.0,
+        "cap_max_working_order_size": 100000.0,
+    },
+}
+
+
+def _is_builtin_default(name: str, value: Any) -> bool:
+    return any(value == table[name] for table in ENV_LIMIT_DEFAULTS.values())
+
+
 def _resolve_env_file() -> str | None:
     """
     Resolve which .env file to load.
@@ -49,6 +84,9 @@ def _resolve_env_file() -> str | None:
         if candidate.is_file():
             return str(candidate)
     return None
+
+
+_ConfigT = TypeVar("_ConfigT", bound="Config")
 
 
 class Config(BaseSettings):
@@ -69,10 +107,28 @@ class Config(BaseSettings):
     # Trading safety controls
     cap_allow_trading: bool = Field(default=False)
     cap_allowed_epics: str = Field(default="")
-    cap_max_position_size: float = Field(default=1.0, gt=0)
-    cap_max_working_order_size: float = Field(default=1.0, gt=0)
-    cap_max_open_positions: int = Field(default=3, ge=0)
-    cap_max_orders_per_day: int = Field(default=20, ge=0)
+    # Defaults below are the strict live values (fail-safe); when unset they are
+    # replaced by the CAP_ENV default via _apply_env_limit_defaults().
+    cap_max_position_size: float = Field(
+        default=1.0,
+        gt=0,
+        description="Default depends on CAP_ENV (live 1.0, demo 100000) when unset.",
+    )
+    cap_max_working_order_size: float = Field(
+        default=1.0,
+        gt=0,
+        description="Default depends on CAP_ENV (live 1.0, demo 100000) when unset.",
+    )
+    cap_max_open_positions: int = Field(
+        default=3,
+        ge=0,
+        description="Default depends on CAP_ENV (live 3, demo 10) when unset.",
+    )
+    cap_max_orders_per_day: int = Field(
+        default=20,
+        ge=0,
+        description="Default depends on CAP_ENV (live 20, demo 200) when unset.",
+    )
     cap_require_explicit_confirm: bool = Field(default=True)
     cap_dry_run: bool = Field(default=False)
 
@@ -96,7 +152,47 @@ class Config(BaseSettings):
         default=PreviewReuse.BLOCK,
         description="Re-executing an already-executed preview: block (default), allow, or ask.",
     )
-    cap_ping_interval_s: int = Field(default=480)
+    cap_ping_interval_s: int = Field(
+        default=480,
+        description=(
+            "Reserved; has no effect. The session is kept alive by logging in again "
+            "when it expires, and the stream sends its own keep-alive."
+        ),
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_blank_limits(cls, data: Any) -> Any:
+        """Normalise limit inputs before validation.
+
+        A blank limit value (e.g. ``CAP_MAX_ORDERS_PER_DAY=``) means unset. A
+        ``limit_sources`` entry (emitted by ``model_dump``) is consumed here:
+        limits recorded as ``"default"`` are removed so validation re-derives
+        them for the target environment instead of freezing them as explicit.
+        """
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        drop = {k for k in LIMIT_FIELDS if isinstance(data.get(k), str) and not data[k].strip()}
+        if "limit_sources" in data:
+            sources = data.pop("limit_sources")
+            if isinstance(sources, dict):
+                for k in LIMIT_FIELDS:
+                    # Only drop values that still equal a built-in default, so a
+                    # hand-edited number in the dump is kept (and counts as set).
+                    if (
+                        sources.get(k) == "default"
+                        and k in data
+                        and _is_builtin_default(k, data[k])
+                    ):
+                        drop.add(k)
+        return {k: v for k, v in data.items() if k not in drop}
+
+    @model_serializer(mode="wrap")
+    def _serialize_with_sources(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        out["limit_sources"] = self.limit_sources
+        return out
 
     @field_validator("cap_preview_reuse", mode="before")
     @classmethod
@@ -116,6 +212,49 @@ class Config(BaseSettings):
         if upper_v not in valid:
             raise ValueError(f"Invalid log level: {v}. Must be one of {valid}")
         return upper_v
+
+    @model_validator(mode="after")
+    def _env_limit_defaults(self) -> "Config":
+        self._apply_env_limit_defaults()
+        return self
+
+    def _apply_env_limit_defaults(self) -> None:
+        """Write the CAP_ENV default into every limit that was not set explicitly.
+
+        Writes straight into ``__dict__`` so ``model_fields_set`` keeps meaning
+        "explicitly provided".
+        """
+        # Same rule as base_url: only a genuine demo env gets demo defaults, so
+        # a stray/unvalidated cap_env value can never leave loose limits.
+        defaults = ENV_LIMIT_DEFAULTS[CapEnv.DEMO if self.cap_env == CapEnv.DEMO else CapEnv.LIVE]
+        for name in LIMIT_FIELDS:
+            if name not in self.model_fields_set:
+                self.__dict__[name] = defaults[name]
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name == "cap_env":
+            self._apply_env_limit_defaults()
+
+    def model_copy(self: _ConfigT, *, update: Any = None, deep: bool = False) -> _ConfigT:
+        copied = super().model_copy(update=update, deep=deep)
+        copied._apply_env_limit_defaults()
+        return copied
+
+    @property
+    def limit_sources(self) -> dict[str, str]:
+        """Whether each risk limit was set explicitly or is the CAP_ENV default."""
+        return {
+            name: "set" if name in self.model_fields_set else "default" for name in LIMIT_FIELDS
+        }
+
+    @property
+    def effective_limits(self) -> dict[str, dict[str, Any]]:
+        """Each risk limit's value and where it came from."""
+        sources = self.limit_sources
+        return {
+            name: {"value": getattr(self, name), "source": sources[name]} for name in LIMIT_FIELDS
+        }
 
     @model_validator(mode="after")
     def validate_trading_config(self) -> "Config":
@@ -262,7 +401,7 @@ def get_config() -> Config:
                 hint = (
                     f"Missing/invalid credentials: {missing}. "
                     "Set CAP_API_KEY, CAP_IDENTIFIER, CAP_API_PASSWORD (see .env.example), "
-                    "or pass --env-file PATH."
+                    "or point CAP_ENV_FILE at a credentials file."
                 )
                 raise ConfigMissingError(hint) from exc
             hint = f"Invalid configuration: {exc.errors()[0]['msg']}"

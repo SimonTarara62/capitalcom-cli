@@ -36,7 +36,8 @@ def test_misaligned_size_fails_without_opt_in():
     effective, check = _validate(0.055, increment=0.01, auto=False)
     assert check.passed is False
     assert effective == 0.055
-    assert "--auto-normalize-size" in check.message
+    assert "Nearest valid size is 0.06" in check.message
+    assert "--" not in check.message
 
 
 def test_misaligned_size_rounds_only_with_opt_in():
@@ -513,3 +514,298 @@ def test_release_swallows_store_errors_and_claim_stays(tmp_path):
     with pytest.raises(PreviewError) as exc:
         _claim_engine(tmp_path).claim_preview(pid)
     assert exc.value.code == "PREVIEW_ALREADY_USED"
+
+
+# ----- failed previews are stored and reported -----
+
+
+def _failed_engine(tmp_path, **cfg_overrides):
+    """A RiskEngine on a temp state file with trading enabled and overrides applied."""
+    from capital_cli.core.config import get_config
+    from capital_cli.core.state import StateStore
+
+    cfg = get_config()
+    cfg.cap_allow_trading = True
+    cfg.cap_allowed_epics = "ALL"
+    cfg.cap_max_position_size = 100.0
+    cfg.cap_max_working_order_size = 100.0
+    for name, value in cfg_overrides.items():
+        setattr(cfg, name, value)
+    engine = RiskEngine()
+    engine.state = StateStore(path=tmp_path / "state.json")
+    _arm_market_details(engine)
+    return engine
+
+
+def _fresh_engine(tmp_path):
+    from capital_cli.core.state import StateStore
+
+    engine = RiskEngine()
+    engine.state = StateStore(path=tmp_path / "state.json")
+    return engine
+
+
+def _position_request(size=0.5):
+    from capital_cli.core.models import Direction, PreviewPositionRequest
+
+    return PreviewPositionRequest(epic="GOLD", direction=Direction.BUY, size=size)
+
+
+def _order_request(size=0.5):
+    from capital_cli.core.models import Direction, PreviewWorkingOrderRequest, WorkingOrderType
+
+    return PreviewWorkingOrderRequest(
+        epic="GOLD",
+        direction=Direction.BUY,
+        type=WorkingOrderType.LIMIT,
+        level=1900.0,
+        size=size,
+    )
+
+
+async def _fail_trading_disabled(tmp_path, build):
+    engine = _failed_engine(tmp_path, cap_allow_trading=False)
+    return await engine.preview_position(build(0.5))
+
+
+async def _fail_epic(tmp_path, build):
+    engine = _failed_engine(tmp_path, cap_allowed_epics="SILVER")
+    return await engine.preview_position(build(0.5))
+
+
+async def _fail_daily(tmp_path, build):
+    from datetime import datetime, timezone
+
+    engine = _failed_engine(tmp_path, cap_max_orders_per_day=1)
+    engine.state.increment_order_count(datetime.now(timezone.utc).date().isoformat())
+    return await engine.preview_position(build(0.5))
+
+
+async def _fail_market(tmp_path, build):
+    from unittest.mock import AsyncMock
+
+    engine = _failed_engine(tmp_path)
+    engine._get_market_details = AsyncMock(side_effect=RuntimeError("boom"))
+    return await engine.preview_position(build(0.5))
+
+
+async def _fail_min(tmp_path, build):
+    engine = _failed_engine(tmp_path)
+    _arm_market_details(engine, min_size=1.0)
+    return await engine.preview_position(build(0.5))
+
+
+async def _fail_policy(tmp_path, build):
+    engine = _failed_engine(tmp_path, cap_max_position_size=0.1)
+    return await engine.preview_position(build(0.5))
+
+
+_FAIL_PATHS = [
+    _fail_trading_disabled,
+    _fail_epic,
+    _fail_daily,
+    _fail_market,
+    _fail_min,
+    _fail_policy,
+]
+
+
+@pytest.fixture
+def _restore_config():
+    from capital_cli.core.config import reset_config
+
+    yield
+    reset_config()
+
+
+@pytest.mark.parametrize("path", _FAIL_PATHS, ids=lambda f: f.__name__)
+async def test_failed_position_preview_is_stored(tmp_path, _restore_config, path):
+    result = await path(tmp_path, _position_request)
+    assert result.all_checks_passed is False
+
+    stored = _fresh_engine(tmp_path).get_preview(result.preview_id)
+    assert stored.all_checks_passed is False
+    assert [c.check for c in stored.checks] == [c.check for c in result.checks]
+    norm = stored.normalized_request
+    assert norm["epic"] == "GOLD"
+    assert norm["direction"] == "BUY"
+    assert norm["size"] == 0.5
+
+
+async def test_failed_working_order_preview_is_stored_with_order_fields(
+    tmp_path, _restore_config
+):
+    engine = _failed_engine(tmp_path, cap_max_orders_per_day=0)
+    request = _order_request()
+    request.good_till_date = "2030-01-01T00:00:00"
+    result = await engine.preview_working_order(request)
+    assert result.all_checks_passed is False
+
+    norm = _fresh_engine(tmp_path).get_preview(result.preview_id).normalized_request
+    assert norm["type"] == "LIMIT"
+    assert norm["level"] == 1900.0
+    assert norm["good_till_date"] == "2030-01-01T00:00:00"
+    assert norm["epic"] == "GOLD"
+
+
+async def test_failed_preview_keeps_suggested_size(tmp_path, _restore_config):
+    engine = _failed_engine(tmp_path)
+    result = await engine.preview_position(_position_request(0.55))
+    assert result.all_checks_passed is False
+    assert result.suggested_size is not None
+    stored = _fresh_engine(tmp_path).get_preview(result.preview_id)
+    assert stored.suggested_size == result.suggested_size
+    assert stored.normalized_request["size"] == 0.55
+
+
+async def test_passing_working_order_preview_is_saved_once(tmp_path, _restore_config):
+    engine = _failed_engine(tmp_path)
+    saves = []
+    original = engine.state.save_preview
+    engine.state.save_preview = lambda p, **kw: (saves.append(p.normalized_request.copy()), original(p, **kw))[1]
+    result = await engine.preview_working_order(_order_request())
+    assert result.all_checks_passed is True
+    assert len(saves) == 1
+    assert saves[0]["type"] == "LIMIT"
+
+
+async def test_execute_guard_lists_failed_daily_limit_check(tmp_path, _restore_config):
+    from capital_cli.core.errors import ErrorCode, PreviewError
+
+    result = await _fail_daily(tmp_path, _position_request)
+    engine = _fresh_engine(tmp_path)
+    with pytest.raises(PreviewError) as exc_info:
+        engine.validate_execution_guards(confirm=True, preview_id=result.preview_id)
+    exc = exc_info.value
+    assert exc.code == ErrorCode.PREVIEW_CHECKS_FAILED
+    failed = [c for c in result.checks if not c.passed]
+    assert len(failed) == 1
+    assert exc.message == (
+        f"Preview {result.preview_id} did not pass its checks and cannot be executed: "
+        f"{failed[0].check}: {failed[0].message.removesuffix('.')}. "
+        "Fix the cause and create a new preview."
+    )
+    assert failed[0].message.endswith(".")
+    assert ".. " not in exc.message
+    assert exc.details["failed_checks"] == [
+        {"check": failed[0].check, "message": failed[0].message}
+    ]
+
+
+async def test_execute_guard_lists_every_failed_check_in_order(tmp_path, _restore_config):
+    from capital_cli.core.config import get_config
+    from capital_cli.core.errors import ErrorCode, PreviewError
+    from capital_cli.core.models import PreviewResult, RiskCheck
+
+    get_config().cap_allow_trading = True
+    engine = _fresh_engine(tmp_path)
+    preview = PreviewResult(
+        normalized_request={"epic": "GOLD"},
+        checks=[
+            RiskCheck(check="a", passed=False, message="first."),
+            RiskCheck(check="b", passed=True, message="fine"),
+            RiskCheck(check="c", passed=False, message="second"),
+        ],
+        all_checks_passed=False,
+    )
+    engine.state.save_preview(preview)
+    with pytest.raises(PreviewError) as exc_info:
+        engine.validate_execution_guards(confirm=True, preview_id=preview.preview_id)
+    exc = exc_info.value
+    assert exc.code == ErrorCode.PREVIEW_CHECKS_FAILED
+    assert exc.message == (
+        f"Preview {preview.preview_id} did not pass its checks and cannot be executed: "
+        "a: first; c: second. Fix the cause and create a new preview."
+    )
+    assert exc.details["failed_checks"] == [
+        {"check": "a", "message": "first."},
+        {"check": "c", "message": "second"},
+    ]
+
+
+async def test_expired_failed_preview_reports_expired(tmp_path, _restore_config):
+    from datetime import datetime, timedelta, timezone
+
+    from capital_cli.core.errors import ErrorCode, PreviewError
+
+    result = await _fail_daily(tmp_path, _position_request)
+    old = result.model_copy(
+        update={"created_at": datetime.now(timezone.utc) - timedelta(seconds=3600)}
+    )
+    engine = _fresh_engine(tmp_path)
+    engine.state.save_preview(old)
+    with pytest.raises(PreviewError) as exc_info:
+        engine.validate_execution_guards(confirm=True, preview_id=result.preview_id)
+    assert exc_info.value.code == ErrorCode.PREVIEW_EXPIRED
+
+
+def test_preview_error_carries_details():
+    from capital_cli.core.errors import ErrorCode, PreviewError
+
+    assert PreviewError("x").details == {}
+    err = PreviewError("x", ErrorCode.PREVIEW_CHECKS_FAILED, {"k": 1})
+    assert err.details == {"k": 1}
+    assert err.code == ErrorCode.PREVIEW_CHECKS_FAILED
+
+
+async def test_execute_guard_without_recorded_failed_check(tmp_path, _restore_config):
+    from capital_cli.core.config import get_config
+    from capital_cli.core.errors import ErrorCode, PreviewError
+    from capital_cli.core.models import PreviewResult, RiskCheck
+
+    get_config().cap_allow_trading = True
+    engine = _fresh_engine(tmp_path)
+    preview = PreviewResult(
+        normalized_request={"epic": "GOLD"},
+        checks=[RiskCheck(check="a", passed=True, message="fine")],
+        all_checks_passed=False,
+    )
+    engine.state.save_preview(preview)
+    with pytest.raises(PreviewError) as exc_info:
+        engine.validate_execution_guards(confirm=True, preview_id=preview.preview_id)
+    assert exc_info.value.code == ErrorCode.PREVIEW_CHECKS_FAILED
+    assert exc_info.value.message == (
+        f"Preview {preview.preview_id} did not pass its checks and cannot be executed: "
+        "no failed check was recorded. Fix the cause and create a new preview."
+    )
+    assert exc_info.value.details["failed_checks"] == []
+
+
+async def test_short_ttl_save_does_not_unclaim_a_preview_in_another_process(
+    tmp_path, _restore_config
+):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from capital_cli.core.config import PreviewReuse, get_config
+    from capital_cli.core.errors import ErrorCode, PreviewError
+
+    get_config().cap_preview_reuse = PreviewReuse("block")
+    get_config().cap_preview_cache_ttl_s = 600
+    engine_a = _failed_engine(tmp_path)
+    result = await engine_a.preview_position(_position_request())
+    assert result.all_checks_passed
+    engine_a.claim_preview(result.preview_id)
+
+    path = tmp_path / "state.json"
+    data = json.loads(path.read_text())
+    data["previews"][result.preview_id]["created_at"] = (
+        datetime.now(timezone.utc) - timedelta(seconds=121)
+    ).isoformat()
+    path.write_text(json.dumps(data))
+
+    # Another process with a short TTL saves a preview and prunes.
+    other = _fresh_engine(tmp_path)
+    other.state.save_preview(_position_preview_stub(), ttl_s=120)
+    assert result.preview_id in json.loads(path.read_text())["previews"]
+
+    engine_a._preview_cache.clear()
+    with pytest.raises(PreviewError) as exc_info:
+        engine_a.claim_preview(result.preview_id)
+    assert exc_info.value.code == ErrorCode.PREVIEW_ALREADY_USED
+
+
+def _position_preview_stub():
+    from capital_cli.core.models import PreviewResult
+
+    return PreviewResult(normalized_request={"epic": "GOLD"}, checks=[], all_checks_passed=True)

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .config import get_config
-from .errors import SessionError
+from .errors import SessionError, UpstreamError
 from .http_client import get_client
 from .models import SessionStatus, SessionTokens
 from .state import get_state_store
@@ -32,6 +32,9 @@ class SessionManager:
         self.client.set_relogin(self._force_relogin)
         self.tokens: SessionTokens | None = None
         self.account_id: str | None = None
+        # The account explicitly chosen via switch_account() / login(account_id=...);
+        # re-applied after every re-login until logout().
+        self.selected_account_id: str | None = None
         self._login_lock = asyncio.Lock()
         self._state = get_state_store()
         if self.config.cap_persist_session:
@@ -48,6 +51,10 @@ class SessionManager:
                 x_security_token=cached["x_security_token"],
                 last_used_at=cached["last_used_at"],
             )
+            selected = cached.get("selected_account_id")
+            if isinstance(selected, str) and selected:
+                # Adopt even when the tokens are stale: the next login re-applies it.
+                self.selected_account_id = selected
             if tokens.is_expired():
                 self._state.clear_session()
                 return
@@ -68,6 +75,7 @@ class SessionManager:
             x_security_token=self.tokens.x_security_token,
             last_used_at=self.tokens.last_used_at.isoformat(),
             account_id=self.account_id,
+            selected_account_id=self.selected_account_id,
         )
 
     async def _force_relogin(self) -> None:
@@ -134,9 +142,19 @@ class SessionManager:
                 logger.info(f"Login successful, account: {self.account_id}")
 
                 # Switch account if requested
-                target_account = account_id or self.config.cap_default_account_id
+                target_account = (
+                    account_id or self.config.cap_default_account_id or self.selected_account_id
+                )
                 if target_account and target_account != self.account_id:
-                    await self.switch_account(target_account)
+                    # Only an explicit login(account_id=...) becomes the remembered
+                    # selection; a pin (cap_default_account_id) or a re-applied
+                    # selection leaves it as it was.
+                    await self._switch(
+                        target_account, remember=bool(account_id) and target_account == account_id
+                    )
+                if account_id and self.account_id == account_id:
+                    # Explicit choice counts only once the broker is on it.
+                    self.selected_account_id = account_id
 
                 self._persist_session()
                 return response_data
@@ -157,21 +175,35 @@ class SessionManager:
         Returns:
             Response data
         """
+        return await self._switch(account_id, remember=True)
+
+    async def _switch(self, account_id: str, *, remember: bool) -> dict[str, Any]:
+        """PUT /session to ``account_id``; record it as the selection only if ``remember``."""
         if not self.tokens:
             raise SessionError("Not logged in", code="SESSION_NOT_INITIALIZED")
 
         logger.info(f"Switching to account: {account_id}")
 
-        response = await self.client.put(
-            "/session",
-            json={"accountId": account_id},
-        )
+        try:
+            response = await self.client.put(
+                "/session",
+                json={"accountId": account_id},
+            )
+            result: dict[str, Any] = response.json()
+        except UpstreamError as e:
+            # The broker refuses a switch to the account that is already active.
+            if "error.not-different.accountId" not in e.message:
+                raise
+            logger.debug(f"Account {account_id} is already active")
+            result = {}
 
         # Update stored account ID
         self.account_id = account_id
+        if remember:
+            self.selected_account_id = account_id
         self._persist_session()
 
-        return response.json()
+        return result
 
     async def ping(self) -> dict[str, Any]:
         """
@@ -205,8 +237,11 @@ class SessionManager:
         return response.json() if response.text else {}
 
     async def logout(self) -> None:
-        """End session and clear tokens."""
+        """End session and clear tokens (and the remembered account selection)."""
+        self.selected_account_id = None
         if not self.tokens:
+            if self.config.cap_persist_session:
+                self._state.clear_session()
             logger.debug("Not logged in, nothing to logout")
             return
 
@@ -237,11 +272,12 @@ class SessionManager:
 
         # Token is present and live (e.g. restored from cache). login() handles the
         # target-account switch on its own paths, but a still-valid/restored token
-        # skips login entirely, so reconcile the active account here.
-        target_account = self.config.cap_default_account_id
+        # skips login entirely, so reconcile the active account here: the pin,
+        # else the remembered selection (the selection itself is unchanged).
+        target_account = self.config.cap_default_account_id or self.selected_account_id
         if target_account and target_account != self.account_id:
             logger.info(f"Reconciling active account to {target_account}")
-            await self.switch_account(target_account)
+            await self._switch(target_account, remember=False)
 
     def get_status(self) -> SessionStatus:
         """Get current session status."""

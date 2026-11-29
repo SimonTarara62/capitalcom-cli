@@ -104,7 +104,11 @@ class RiskEngine:
             return RiskCheck(
                 check="daily_order_limit",
                 passed=False,
-                message=f"Daily order limit reached ({self.config.cap_max_orders_per_day})",
+                message=(
+                    f"Daily order limit reached ({count}/{self.config.cap_max_orders_per_day} "
+                    "today, resets at 00:00 UTC). "
+                    "The limit is set by CAP_MAX_ORDERS_PER_DAY."
+                ),
             )
 
         return RiskCheck(
@@ -133,53 +137,91 @@ class RiskEngine:
         *,
         auto_normalize: bool,
     ) -> tuple[float, RiskCheck]:
+        """Validate the requested size (see ``_validate_size_detail``)."""
+        effective, check, _ = self._validate_size_detail(
+            size, min_size, max_size, increment, auto_normalize=auto_normalize
+        )
+        return effective, check
+
+    def _validate_size_detail(
+        self,
+        size: float,
+        min_size: float,
+        max_size: float,
+        increment: float,
+        *,
+        auto_normalize: bool,
+    ) -> tuple[float, RiskCheck, float | None]:
         """Validate the requested size against broker dealing rules WITHOUT silently
         changing it.
 
-        Returns (effective_size, check). The effective size equals the requested
+        Returns (effective_size, check, suggested_size). ``suggested_size`` is the
+        nearest valid size, set only when the check failed solely because of the
+        increment. The effective size equals the requested
         size, except that increment misalignment is rounded ONLY when auto_normalize
         is True. Sizes below the broker minimum or above the broker maximum always
         fail (they are never silently clamped to the boundary).
         """
         if size < min_size:
-            return size, RiskCheck(
-                check="size",
-                passed=False,
-                message=f"Size {size} is below the broker minimum {min_size}. Use at least {min_size}.",
+            return (
+                size,
+                RiskCheck(
+                    check="size",
+                    passed=False,
+                    message=f"Size {size} is below the broker minimum {min_size}. Use at least {min_size}.",
+                ),
+                None,
             )
         if size > max_size:
-            return size, RiskCheck(
-                check="size",
-                passed=False,
-                message=f"Size {size} is above the broker maximum {max_size}. Use at most {max_size}.",
+            return (
+                size,
+                RiskCheck(
+                    check="size",
+                    passed=False,
+                    message=f"Size {size} is above the broker maximum {max_size}. Use at most {max_size}.",
+                ),
+                None,
             )
+        valid = RiskCheck(check="size", passed=True, message=f"Size {size} is valid.")
         # Guard the increment math: a missing/zero/negative/non-finite increment
         # means "no increment constraint", so the size passes as-is.
         if not math.isfinite(increment) or increment <= 0:
-            return size, RiskCheck(check="size", passed=True, message=f"Size {size} is valid.")
+            return size, valid, None
         rounded = round(size / increment) * increment
         tol = max(increment * 1e-4, 1e-9)
         if abs(rounded - size) <= tol:
-            return size, RiskCheck(check="size", passed=True, message=f"Size {size} is valid.")
+            return size, valid, None
         if not auto_normalize:
-            return size, RiskCheck(
-                check="size",
-                passed=False,
-                message=(
-                    f"Size {size} is not a multiple of the broker increment {increment}. "
-                    f"Nearest valid size is {rounded}. Re-run with --auto-normalize-size to use {rounded}."
+            return (
+                size,
+                RiskCheck(
+                    check="size",
+                    passed=False,
+                    message=(
+                        f"Size {size} is not a multiple of the broker increment {increment}. "
+                        f"Nearest valid size is {rounded}."
+                    ),
                 ),
+                rounded if min_size <= rounded <= max_size else None,
             )
         if rounded < min_size or rounded > max_size:
-            return size, RiskCheck(
-                check="size",
-                passed=False,
-                message=f"Size {size} rounds to {rounded}, outside the broker range [{min_size}, {max_size}].",
+            return (
+                size,
+                RiskCheck(
+                    check="size",
+                    passed=False,
+                    message=f"Size {size} rounds to {rounded}, outside the broker range [{min_size}, {max_size}].",
+                ),
+                None,
             )
-        return rounded, RiskCheck(
-            check="size",
-            passed=True,
-            message=f"Size normalized from {size} to {rounded} (increment {increment}).",
+        return (
+            rounded,
+            RiskCheck(
+                check="size",
+                passed=True,
+                message=f"Size normalized from {size} to {rounded} (increment {increment}).",
+            ),
+            None,
         )
 
     def check_open_position_limit(self, count: int) -> None:
@@ -199,12 +241,54 @@ class RiskEngine:
                 details={"open_positions": count, "limit": limit},
             )
 
+    def _finish(
+        self,
+        request: PreviewPositionRequest,
+        checks: list[RiskCheck],
+        *,
+        effective_size: float | None = None,
+        extra: dict[str, Any] | None = None,
+        estimated_entry: float | None = None,
+        estimated_risk_notes: str | None = None,
+        suggested_size: float | None = None,
+        account_id: str | None = None,
+    ) -> PreviewResult:
+        """Build, cache and persist a preview (passed or failed).
+
+        ``normalized_request`` is always the request itself with the effective
+        size once known; ``extra`` carries order-specific fields. Storing failed
+        previews lets a later execute report which checks failed.
+        """
+        normalized_request = request.model_dump(mode="json")
+        if effective_size is not None:
+            normalized_request["size"] = effective_size
+        if extra:
+            normalized_request.update(extra)
+        if any(c.check == "size" and not c.passed for c in checks):
+            # Kept from earlier releases, where this was the whole normalized request.
+            normalized_request["requested_size"] = request.size
+        result = PreviewResult(
+            normalized_request=normalized_request,
+            account_id=account_id,
+            checks=checks,
+            all_checks_passed=all(c.passed for c in checks),
+            estimated_entry=estimated_entry,
+            estimated_risk_notes=estimated_risk_notes,
+            suggested_size=suggested_size,
+        )
+        self._preview_cache[result.preview_id] = result
+        self.state.save_preview(result, ttl_s=self.config.cap_preview_cache_ttl_s)
+        logger.info(f"Created preview {result.preview_id} for {request.epic}")
+        return result
+
     async def preview_position(
         self,
         request: PreviewPositionRequest,
         *,
         size_policy_limit: float | None = None,
         size_policy_label: str = "max_position_size",
+        account_id: str | None = None,
+        allow_closed_market: bool = False,
     ) -> PreviewResult:
         """
         Preview a position and validate against risk policy.
@@ -215,10 +299,33 @@ class RiskEngine:
                 cap_max_position_size; working-order previews pass
                 cap_max_working_order_size instead.
             size_policy_label: Check name/label for the size-policy ceiling.
+            account_id: Account the preview is created on; execution on another
+                account is refused.
+            allow_closed_market: Do not fail the ``market_open`` check on a closed
+                market (working orders may be placed while a market is closed).
 
         Returns:
             Preview result with checks and normalized values
         """
+        return await self._preview(
+            request,
+            size_policy_limit=size_policy_limit,
+            size_policy_label=size_policy_label,
+            extra=None,
+            account_id=account_id,
+            allow_closed_market=allow_closed_market,
+        )
+
+    async def _preview(
+        self,
+        request: PreviewPositionRequest,
+        *,
+        size_policy_limit: float | None,
+        size_policy_label: str,
+        extra: dict[str, Any] | None,
+        account_id: str | None = None,
+        allow_closed_market: bool = False,
+    ) -> PreviewResult:
         if size_policy_limit is None:
             size_policy_limit = self.config.cap_max_position_size
         checks: list[RiskCheck] = []
@@ -232,11 +339,7 @@ class RiskEngine:
                     message="Trading is disabled (CAP_ALLOW_TRADING=false)",
                 )
             )
-            return PreviewResult(
-                normalized_request={},
-                checks=checks,
-                all_checks_passed=False,
-            )
+            return self._finish(request, checks, extra=extra, account_id=account_id)
 
         checks.append(RiskCheck(check="trading_enabled", passed=True, message="Trading is enabled"))
 
@@ -249,11 +352,7 @@ class RiskEngine:
                     message=f"Epic '{request.epic}' not in allowlist",
                 )
             )
-            return PreviewResult(
-                normalized_request={},
-                checks=checks,
-                all_checks_passed=False,
-            )
+            return self._finish(request, checks, extra=extra, account_id=account_id)
 
         checks.append(
             RiskCheck(
@@ -261,16 +360,36 @@ class RiskEngine:
             )
         )
 
-        # Check 3: Daily order limit
+        # Check 3: stop / take-profit inputs (no network needed)
+        conflicts = [
+            f"{level} cannot be combined with {other}; give only one."
+            for level, others in (
+                ("stop_level", ("stop_distance", "stop_amount")),
+                ("profit_level", ("profit_distance", "profit_amount")),
+            )
+            if getattr(request, level) is not None
+            for other in others
+            if getattr(request, other) is not None
+        ]
+        if conflicts:
+            checks.append(
+                RiskCheck(check="exclusive_inputs", passed=False, message=" ".join(conflicts))
+            )
+            return self._finish(request, checks, extra=extra, account_id=account_id)
+        checks.append(
+            RiskCheck(
+                check="exclusive_inputs",
+                passed=True,
+                message="Stop and take-profit inputs are consistent.",
+            )
+        )
+
+        # Check 4: Daily order limit
         daily_check = self._check_daily_limit()
         checks.append(daily_check)
 
         if not daily_check.passed:
-            return PreviewResult(
-                normalized_request={},
-                checks=checks,
-                all_checks_passed=False,
-            )
+            return self._finish(request, checks, extra=extra, account_id=account_id)
 
         # Fetch market details
         try:
@@ -284,15 +403,45 @@ class RiskEngine:
                     message=f"Failed to fetch market details: {str(e)}",
                 )
             )
-            return PreviewResult(
-                normalized_request={},
-                checks=checks,
-                all_checks_passed=False,
-            )
+            return self._finish(request, checks, extra=extra, account_id=account_id)
 
         checks.append(
             RiskCheck(check="market_details", passed=True, message="Market details fetched")
         )
+
+        # Market status (a closed market does not stop the size checks from running)
+        snapshot = market_data.get("snapshot")
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+        status = snapshot.get("marketStatus")
+        if not isinstance(status, str):
+            market_open = RiskCheck(
+                check="market_open",
+                passed=True,
+                message=f"Market status for {request.epic} was not reported.",
+            )
+        elif status == "TRADEABLE":
+            market_open = RiskCheck(
+                check="market_open",
+                passed=True,
+                message=f"Market {request.epic} is open (status: TRADEABLE).",
+            )
+        elif allow_closed_market:
+            market_open = RiskCheck(
+                check="market_open",
+                passed=True,
+                message=(
+                    f"Market {request.epic} is not open (status: {status}); "
+                    "a working order can still be placed."
+                ),
+            )
+        else:
+            market_open = RiskCheck(
+                check="market_open",
+                passed=False,
+                message=f"Market {request.epic} is not open for trading (status: {status}).",
+            )
+        checks.append(market_open)
 
         # Extract dealing rules (broker values may be null/missing/non-finite)
         dealing_rules = market_data.get("dealingRules")
@@ -302,8 +451,8 @@ class RiskEngine:
         max_deal_size = _extract_rule_value(dealing_rules, "maxDealSize", 1000.0)
         min_size_increment = _extract_rule_value(dealing_rules, "minSizeIncrement", 0.1)
 
-        # Check 4: Validate size against broker dealing rules (no silent changes)
-        effective_size, size_check = self._validate_size(
+        # Check 6: Validate size against broker dealing rules (no silent changes)
+        effective_size, size_check, suggested_size = self._validate_size_detail(
             request.size,
             min_deal_size,
             max_deal_size,
@@ -312,25 +461,37 @@ class RiskEngine:
         )
         checks.append(size_check)
         if not size_check.passed:
-            return PreviewResult(
-                normalized_request={"requested_size": request.size},
-                checks=checks,
-                all_checks_passed=False,
+            return self._finish(
+                request,
+                checks,
+                effective_size=effective_size,
+                extra=extra,
+                suggested_size=suggested_size,
+                account_id=account_id,
             )
 
-        # Check 5: Max size policy (position vs working-order limit, per caller)
+        # Check 7: Max size policy (position vs working-order limit, per caller)
         if effective_size > size_policy_limit:
-            checks.append(
-                RiskCheck(
-                    check=size_policy_label,
-                    passed=False,
-                    message=f"Size {effective_size} exceeds policy limit {size_policy_limit}",
-                )
+            setting = (
+                "CAP_MAX_WORKING_ORDER_SIZE"
+                if size_policy_label == "max_working_order_size"
+                else "CAP_MAX_POSITION_SIZE"
             )
-            return PreviewResult(
-                normalized_request={},
-                checks=checks,
-                all_checks_passed=False,
+            message = (
+                f"Size {effective_size} exceeds the limit of {size_policy_limit} set by {setting}."
+            )
+            if min_deal_size > size_policy_limit:
+                message += (
+                    f" The broker minimum for {request.epic} is {min_deal_size}, "
+                    f"so {request.epic} cannot be traded under this limit."
+                )
+            checks.append(RiskCheck(check=size_policy_label, passed=False, message=message))
+            return self._finish(
+                request,
+                checks,
+                effective_size=effective_size,
+                extra=extra,
+                account_id=account_id,
             )
 
         checks.append(
@@ -341,35 +502,26 @@ class RiskEngine:
             )
         )
 
-        # Build normalized request (mode='json' to serialize enums as strings)
-        normalized_request = request.model_dump(mode="json")
-        normalized_request["size"] = effective_size
-
         # Extract snapshot for entry price estimate
-        snapshot = market_data.get("snapshot", {})
         estimated_entry = None
         if request.direction == Direction.BUY:
             estimated_entry = snapshot.get("offer")
         else:
             estimated_entry = snapshot.get("bid")
 
-        # Create preview result
-        result = PreviewResult(
-            normalized_request=normalized_request,
-            checks=checks,
-            all_checks_passed=all(c.passed for c in checks),
+        return self._finish(
+            request,
+            checks,
+            effective_size=effective_size,
+            extra=extra,
+            account_id=account_id,
             estimated_entry=estimated_entry,
             estimated_risk_notes="Preview only; actual execution may differ based on market conditions.",
         )
 
-        # Cache the preview
-        self._preview_cache[result.preview_id] = result
-        self.state.save_preview(result)
-        logger.info(f"Created preview {result.preview_id} for {request.epic}")
-
-        return result
-
-    async def preview_working_order(self, request: PreviewWorkingOrderRequest) -> PreviewResult:
+    async def preview_working_order(
+        self, request: PreviewWorkingOrderRequest, *, account_id: str | None = None
+    ) -> PreviewResult:
         """Preview a working order (similar to position preview)."""
         # Convert to position request for validation
         position_request = PreviewPositionRequest(
@@ -387,25 +539,21 @@ class RiskEngine:
             auto_normalize_size=request.auto_normalize_size,
         )
 
+        # Order-specific fields are stored with the preview so the CLI's separate
+        # execute-order process (which loads from the state file) sees them.
+        extra: dict[str, Any] = {"type": request.type.value, "level": request.level}
+        if request.good_till_date:
+            extra["good_till_date"] = request.good_till_date
+
         # Run position checks, but enforce the working-order size ceiling.
-        result = await self.preview_position(
+        return await self._preview(
             position_request,
             size_policy_limit=self.config.cap_max_working_order_size,
             size_policy_label="max_working_order_size",
+            extra=extra,
+            account_id=account_id,
+            allow_closed_market=True,
         )
-
-        # Add working order specific fields
-        if result.all_checks_passed:
-            result.normalized_request["type"] = request.type.value
-            result.normalized_request["level"] = request.level
-            if request.good_till_date:
-                result.normalized_request["good_till_date"] = request.good_till_date
-            # preview_position already persisted this preview WITHOUT the working
-            # order fields; re-save so the CLI's separate execute-order process
-            # (which loads from the state file) sees type/level. (#working-order-exec)
-            self.state.save_preview(result)
-
-        return result
 
     def get_preview(self, preview_id: str) -> PreviewResult:
         """
@@ -505,13 +653,16 @@ class RiskEngine:
         except (OSError, CapitalCLIError) as e:
             logger.warning(f"Could not store deal reference for preview {preview_id}: {e}")
 
-    def validate_execution_guards(self, *, confirm: bool, preview_id: str | None = None) -> None:
+    def validate_execution_guards(
+        self, *, confirm: bool, preview_id: str | None = None, account_id: str | None = None
+    ) -> None:
         """
         Validate execution guards before trade execution.
 
         Args:
             confirm: Explicit confirmation flag
             preview_id: Optional preview ID to validate
+            account_id: Active account; a preview created on another account is refused
 
         Raises:
             TradingDisabledError: If trading is disabled
@@ -535,9 +686,25 @@ class RiskEngine:
         if preview_id:
             preview = self.get_preview(preview_id)
             if not preview.all_checks_passed:
+                failed = [
+                    {"check": c.check, "message": c.message} for c in preview.checks if not c.passed
+                ]
+                listing = (
+                    "; ".join(f"{f['check']}: {f['message'].removesuffix('.')}" for f in failed)
+                    or "no failed check was recorded"
+                )
                 raise PreviewError(
-                    "Preview checks failed, cannot execute",
-                    code="PREVIEW_CHECKS_FAILED",
+                    f"Preview {preview_id} did not pass its checks and cannot be executed: "
+                    f"{listing}. Fix the cause and create a new preview.",
+                    code=ErrorCode.PREVIEW_CHECKS_FAILED,
+                    details={"failed_checks": failed},
+                )
+            if preview.account_id and account_id and preview.account_id != account_id:
+                raise PreviewError(
+                    f"Preview {preview_id} was created on account {preview.account_id}, "
+                    f"but the active account is {account_id}. "
+                    f"Switch back to account {preview.account_id} or create a new preview.",
+                    code=ErrorCode.PREVIEW_ACCOUNT_MISMATCH,
                 )
 
     def validate_mutation_guards(self, *, confirm: bool) -> None:

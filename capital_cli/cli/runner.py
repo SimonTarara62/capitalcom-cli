@@ -38,6 +38,7 @@ EXIT_CODES: dict[str, int] = {
     ErrorCode.SESSION_EXPIRED: 5,
     ErrorCode.SESSION_NOT_INITIALIZED: 5,
     ErrorCode.AUTH_FAILED: 5,
+    ErrorCode.STREAMING_DISABLED: 5,
     ErrorCode.RATE_LIMITED_LOCAL: 6,
     ErrorCode.BROKER_REJECTED: 7,
     ErrorCode.UPSTREAM_ERROR: 7,
@@ -46,6 +47,7 @@ EXIT_CODES: dict[str, int] = {
     ErrorCode.PREVIEW_EXPIRED: 8,
     ErrorCode.PREVIEW_CHECKS_FAILED: 8,
     ErrorCode.PREVIEW_ALREADY_USED: 8,
+    ErrorCode.PREVIEW_ACCOUNT_MISMATCH: 8,
 }
 
 
@@ -86,7 +88,10 @@ def run(
         raise typer.Exit(code=EXIT_CODES[ErrorCode.INVALID_REQUEST]) from exc
     except CapitalCLIError as exc:
         logger.debug("%s failed (%s) in %.0f ms", name, exc.code, _elapsed_ms())
-        out.error(exc.code, exc.message)
+        message = exc.message
+        if exc.code == ErrorCode.CONFIRM_REQUIRED and "--yes" not in message:
+            message += " Pass --yes to proceed."
+        out.error(exc.code, message)
         raise typer.Exit(code=EXIT_CODES.get(exc.code, 1)) from exc
     except KeyboardInterrupt:
         out.note("Interrupted.")

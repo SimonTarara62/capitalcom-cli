@@ -152,10 +152,10 @@ Main settings and their defaults:
 | `CAP_API_PASSWORD_CMD` | (none) | Command whose stdout supplies `CAP_API_PASSWORD` |
 | `CAP_ALLOW_TRADING` | `false` | Master switch for all trade execution |
 | `CAP_ALLOWED_EPICS` | (empty) | Comma-separated allowlist, or `ALL` |
-| `CAP_MAX_POSITION_SIZE` | `1.0` | Per-trade size ceiling |
-| `CAP_MAX_WORKING_ORDER_SIZE` | `1.0` | Per-order size ceiling |
-| `CAP_MAX_OPEN_POSITIONS` | `3` | Open-position cap |
-| `CAP_MAX_ORDERS_PER_DAY` | `20` | Daily order counter |
+| `CAP_MAX_POSITION_SIZE` | live `1.0` · demo `100000` | Per-trade size ceiling |
+| `CAP_MAX_WORKING_ORDER_SIZE` | live `1.0` · demo `100000` | Per-order size ceiling |
+| `CAP_MAX_OPEN_POSITIONS` | live `3` · demo `10` | Open-position cap |
+| `CAP_MAX_ORDERS_PER_DAY` | live `20` · demo `200` | Daily order counter |
 | `CAP_REQUIRE_EXPLICIT_CONFIRM` | `true` | Mutations need `--yes` |
 | `CAP_DRY_RUN` | `false` | Block all executions regardless of other flags |
 | `CAP_PREVIEW_REUSE` | `block` | `block`: a preview can be executed once · `allow`: repeatable until it expires · `ask`: reserved for interactive hosts, same as `block` |
@@ -171,7 +171,37 @@ Advanced/internal settings (rarely changed; safe defaults):
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `CAP_PREVIEW_CACHE_TTL_S` | `120` | How long a `preview_id` stays valid before expiry |
-| `CAP_PING_INTERVAL_S` | `480` | Session keep-alive ping interval |
+| `CAP_PING_INTERVAL_S` | `480` | Reserved, no effect (the session is kept alive by logging in again when it expires; the stream sends its own keep-alive). Still accepted |
+
+The four limit settings default by environment: an unset limit takes the value
+for `CAP_ENV` (both defaults are in the table; any `CAP_ENV` other than `demo`
+gets the live values), and a value you set always wins. A blank value
+(`CAP_MAX_ORDERS_PER_DAY=`) counts as unset, even if a `.env` file sets one.
+`capctl doctor` shows the effective value of each limit and whether it was set
+by you or is the default.
+
+#### Limits and how to change them
+
+| Limit | Setting | What a user sees when it is hit |
+|-------|---------|---------------------------------|
+| Orders per day | `CAP_MAX_ORDERS_PER_DAY` | Failed preview check `daily_order_limit`: `Daily order limit reached (N/LIMIT today, resets at 00:00 UTC). The limit is set by CAP_MAX_ORDERS_PER_DAY.` |
+| Open positions | `CAP_MAX_OPEN_POSITIONS` | `Open position limit reached (N/LIMIT). Close a position or raise CAP_MAX_OPEN_POSITIONS.` (`RISK_LIMIT`, exit 4) |
+| Position size | `CAP_MAX_POSITION_SIZE` | Failed preview check `max_position_size`: `Size X exceeds the limit of L set by CAP_MAX_POSITION_SIZE.` |
+| Working-order size | `CAP_MAX_WORKING_ORDER_SIZE` | Failed preview check `max_working_order_size`: the same message naming `CAP_MAX_WORKING_ORDER_SIZE` |
+
+A failed preview check does not stop the preview command; executing that preview
+exits 8 with `PREVIEW_CHECKS_FAILED`. The open-position limit is checked when you
+execute and exits 4.
+
+The daily count resets at 00:00 UTC. Sizes are in the market's own units, so a
+foreign-exchange size is in currency units: the live default of `1.0` blocks
+FX trading until you raise it (the message then adds that the broker minimum is
+above the limit). To change a limit, set the variable in `.env` or the
+environment, then check it with `capctl doctor`.
+
+**Raising a limit on a live account raises your real-money exposure.** Keep the
+live limits as low as your plan needs, and prove a higher value on the demo
+account first.
 
 ### Credential-exec helpers (`CAP_*_CMD`)
 
@@ -193,7 +223,10 @@ and the command's stdout/stderr is never echoed in error messages. This is
 at-rest hygiene; see [SECURITY.md](SECURITY.md) for the threat model.
 
 Trade previews and the daily order counter persist between commands in
-`~/.config/capital-cli/state.json` (override with `CAPCTL_STATE_FILE`).
+`~/.config/capital-cli/state.json` (override with `CAPCTL_STATE_FILE`). Expired
+previews are removed from the file whenever a preview is saved; previews that
+were executed are kept for 24 hours so a repeat is still refused. The test
+suites use a private temporary state file and never touch yours.
 
 ## Global flags
 
@@ -251,9 +284,18 @@ capctl account prefs-get
 capctl account prefs-set --hedging --yes        # risk-gated
 capctl account prefs-set --leverage CRYPTOCURRENCIES=2 --leverage CURRENCIES=20 --yes
 capctl account history-activity --last 3600
+capctl account history-activity --from 2026-11-20 --to 2026-11-27   # windows up to 31 days
 capctl account history-transactions --last 86400 [--type DEPOSIT]
 capctl account topup 1000 --yes                 # demo environment only
 ```
+
+History limits: `--last` is at most 86400 seconds (24 hours); a larger value is
+refused locally (`INVALID_REQUEST`), so use `--from` / `--to` for older rows.
+Dates are ISO 8601 and read as UTC (a bare date means midnight); with dates,
+`--last` is ignored; for activity a missing `--to` is now (and a missing `--from` is a day before `--to`), for transactions a missing bound is simply not sent. Activity is served one day per
+request, so a window is fetched in day-sized requests and joined (at most 31
+days per call). Transactions are sent in a single request and the broker returns
+at most 100 rows, newest first: narrow the window to reach older ones.
 
 ### Trading
 
@@ -294,7 +336,31 @@ Amending an open position or a pending order (stops, limits, level, expiry):
 ```bash
 capctl trade amend-position DEAL_ID --stop-level 2300 --profit-level 2450 --yes
 capctl trade amend-order DEAL_ID --level 2310 --good-till 2026-08-01T00:00:00 --yes
+capctl trade amend-position DEAL_ID --remove-profit --yes
 ```
+
+The broker removes whatever an amend leaves out, so capctl first reads the
+position (or order) and carries over the stop, take-profit, level and expiry you
+did not mention: amending only the stop keeps the take-profit. What you pass
+always wins; `--remove-stop` / `--remove-profit` remove that side on purpose and
+cannot be combined with a new value for it. The request that was sent is
+returned as `amend_request`. If the position or order cannot be read the amend is
+refused with `NOT_FOUND`, and an amend with nothing to change with
+`INVALID_REQUEST`. A trailing stop is carried over as a distance from the
+current closing-side price, following the API's documented request shape; that
+case could not be exercised on the demo account when 0.8.0 was released.
+
+Every preview is stored, whether its checks passed or not, and the output lists
+each check. The checks run in this order: `trading_enabled`, `epic_allowed`,
+`exclusive_inputs` (a level cannot be combined with a distance or amount for the
+same stop or take-profit), `daily_order_limit`, `market_details`, `market_open`
+(positions only: a working order can be placed while the market is closed),
+`size` (the broker's minimum, maximum and increment; `suggested_size` holds the
+nearest valid size when only the increment failed), then the size ceiling
+(`max_position_size` / `max_working_order_size`). Executing a preview that did
+not pass fails with `PREVIEW_CHECKS_FAILED` and names the failed checks. A
+preview is bound to the account it was created on: executing it after switching
+account fails with `PREVIEW_ACCOUNT_MISMATCH`.
 
 Previews expire after 120 seconds. A preview is single-use by default: executing the same `preview_id` again fails with `PREVIEW_ALREADY_USED` (set `CAP_PREVIEW_REUSE=allow` to change this). Execution commands wait for broker confirmation by default (`--no-wait` to skip; `--timeout` to tune).
 
@@ -318,6 +384,8 @@ capctl stream candles BTCUSD --resolution HOUR --type heikin-ashi
 capctl stream alerts GOLD 2400 --direction ABOVE           # beep when crossed
 capctl stream portfolio --duration 300 --interval 5        # snapshots for open positions
 ```
+
+`stream portfolio` prints one snapshot at once, then at most one per `--interval` seconds as ticks arrive. Each snapshot re-reads your open positions, so P&L is the broker's figure. In `--json` each snapshot has `positions` (one row per position with `current_price` and `pnl`), `total_pnl`, `prices` (EPIC to the closing-side price: bid for a long, offer for a short; `null` before a price is known) and `timestamp`. With `CAP_WS_ENABLED=false` every stream command fails with `STREAMING_DISABLED` (exit 5).
 
 Streams stop after `--duration` seconds or Ctrl-C. Capital.com allows at most 40 concurrent EPIC subscriptions.
 
@@ -417,10 +485,10 @@ read-only, preview→execute, streaming, and risk-policy examples.
 | 2 | Invalid input (bad parameter or failed validation) |
 | 3 | Configuration error (missing/invalid credentials) |
 | 4 | Safety policy block (trading disabled, dry-run, confirm required, EPIC not allowed, risk limit) |
-| 5 | Authentication/session failure |
+| 5 | Authentication/session failure, or streaming disabled (`STREAMING_DISABLED`) |
 | 6 | Local rate limit exceeded |
 | 7 | Broker / upstream API error |
-| 8 | Preview not found, expired, already used, or failed checks |
+| 8 | Preview not found, expired, already used, failed checks, or created on another account |
 | 130 | Interrupted (Ctrl-C) |
 
 ## Safety model
@@ -432,9 +500,10 @@ Trade execution must pass **all** of these gates, in order:
 3. `--yes` on the command (when `CAP_REQUIRE_EXPLICIT_CONFIRM=true`)
 4. A valid, unexpired preview whose risk checks all passed:
    - EPIC is in `CAP_ALLOWED_EPICS`
+   - the market is open (positions only)
    - size within `CAP_MAX_POSITION_SIZE`, normalized to the broker's min/max/increment dealing rules
    - daily order counter under `CAP_MAX_ORDERS_PER_DAY`
-5. The preview has not been executed before (`CAP_PREVIEW_REUSE=block`, the default)
+5. The preview has not been executed before (`CAP_PREVIEW_REUSE=block`, the default) and was created on the active account
 
 There is no way to skip the preview step for positions and working orders — `execute-*` commands only accept a `preview_id`.
 

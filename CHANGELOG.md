@@ -6,6 +6,139 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-29
+
+### Changed
+- **Risk-limit defaults now depend on `CAP_ENV`.** An unset limit takes the
+  default of the environment; a value you set (environment variable or `.env`)
+  always wins. Live is unchanged and stays strict; any `CAP_ENV` other than
+  `demo` gets the live defaults.
+
+  | Limit | live | demo |
+  |-------|------|------|
+  | `CAP_MAX_ORDERS_PER_DAY` | 20 | 200 |
+  | `CAP_MAX_OPEN_POSITIONS` | 3 | 10 |
+  | `CAP_MAX_POSITION_SIZE` | 1.0 | 100000 |
+  | `CAP_MAX_WORKING_ORDER_SIZE` | 1.0 | 100000 |
+
+  A blank limit variable (for example `CAP_MAX_ORDERS_PER_DAY=`) now means
+  "unset", even when a `.env` file sets a value. If your demo setup relied on
+  the old demo limits (20 orders a day, 3 positions, size 1.0), set them
+  explicitly. `.env.example` no longer sets the four limits, so a copy follows
+  the environment default.
+
+  Upgrade note: a `.env` copied from the old example sets the four limits
+  explicitly, so demo keeps 20 orders a day, 3 open positions and size 1.0 /
+  1.0 until those lines are removed or commented out.
+- **`amend-position` / `amend-order` keep what you do not mention.** The broker
+  removes whatever a PUT leaves out, so amending only the stop used to drop the
+  take-profit (and the reverse), and amending an order's level could drop its
+  expiry. The position (or working order) is now read first and the stop,
+  take-profit, level and good-till date you did not mention are carried over;
+  what you pass always wins. Use `remove_stop` / `remove_profit` (SDK) or
+  `--remove-stop` / `--remove-profit` (CLI) to remove one on purpose. The merged
+  request is returned as `amend_request`. When the position or order cannot be
+  read the amend is refused with `NOT_FOUND`; an amend with nothing to change is
+  refused with `INVALID_REQUEST`. A trailing stop is carried over as
+  `trailingStop` plus a `stopDistance` measured from the current closing-side
+  price, which follows the API's documented request shape; this one case could
+  not be exercised on the demo account at release time.
+- **Previews that fail are stored and reported.** Every preview, passed or
+  failed, is now stored. Executing a failed preview raises
+  `PREVIEW_CHECKS_FAILED` (exit code 8) with a message that lists the failed
+  checks, and `details["failed_checks"]` carries them as data; before, the
+  preview was not found (`PREVIEW_NOT_FOUND`). `normalized_request` is now
+  always filled (the request itself, with the effective size once known); after
+  a failed size check it also keeps `requested_size`, as before.
+- **Account history.** Calls with `from_date` / `to_date` no longer send
+  `lastPeriod` as well, so windows reach back further than 24 hours.
+  Activity history is paged: the broker serves one day per request, so a window
+  is fetched in day-sized requests (newest first) and joined, up to 31 days.
+  Dates are ISO 8601 and read as UTC (a bare date is midnight). `last_period`
+  above 86400 seconds is refused locally with `INVALID_REQUEST` instead of
+  reaching the broker.
+- **Streaming disabled has its own code.** `CAP_WS_ENABLED=false` now raises
+  `STREAMING_DISABLED` (it was `SESSION_EXPIRED`). The exit code is unchanged
+  (5). `capctl stream portfolio` with streaming disabled now exits 5 even when
+  there are no open positions: the disabled check comes first.
+- **`capctl stream portfolio` output.** Each JSON snapshot now has `positions`
+  (one row per position: price and P&L) and `total_pnl` besides `prices` and
+  `timestamp`. `prices` holds the closing-side price (bid for a long, offer for
+  a short) instead of the mid price, and a value is `null` until the first tick
+  for that EPIC when the broker did not report one. The final summary's
+  `positions` is the number of open positions.
+- **Messages from the core and the services name the setting, not a CLI flag.**
+  The daily limit message now reads `Daily order limit reached (N/LIMIT today,
+  resets at 00:00 UTC). The limit is set by CAP_MAX_ORDERS_PER_DAY.`; a size
+  over the limit reads `Size X exceeds the limit of L set by CAP_MAX_POSITION_SIZE.`
+  (or `CAP_MAX_WORKING_ORDER_SIZE`) and, when the broker minimum is above the
+  limit, adds that the EPIC cannot be traded under it; the increment message
+  gives the nearest valid size without a flag; `ConfirmRequiredError` reads
+  `Explicit confirmation required.`; the missing-credentials hint points at
+  `CAP_ENV_FILE`. The CLI appends its own hints (`Pass --yes to proceed.`,
+  `Re-run with --auto-normalize-size to use N.`).
+- **A re-login re-applies the selected account.** After
+  `switch_account()` (or `login(account_id=...)`) the choice is remembered in
+  `SessionManager.selected_account_id` and re-applied after every re-login until
+  logout. With `CAP_PERSIST_SESSION=true` (the default) it is stored with the
+  session in the state file, so it also holds across commands. Precedence:
+  explicit argument, then `CAP_DEFAULT_ACCOUNT_ID`, then the remembered
+  selection. A switch that fails is not remembered. A pinned account
+  (`CAP_DEFAULT_ACCOUNT_ID`, or the CLI's global `--account` option) is applied
+  but not remembered: a later run without the pin returns to the remembered
+  selection; when there is no remembered selection, the cached session stays on
+  the pinned account until it expires (then the broker's default account
+  applies) or until the account is switched.
+- **Switching to the account that is already active is not an error.** The
+  broker refuses it (`error.not-different.accountId`); the switch now returns
+  `{}` and counts as done.
+- **A preview executes only as its own kind.** Executing a working-order preview
+  as a position, or a position preview as a working order, is refused with
+  `INVALID_REQUEST` (exit code 2) before anything is sent; the preview stays
+  unused.
+- **`amend-order` refuses an expiry it cannot carry over.** A good-till-date
+  order whose expiry the broker did not report in UTC is refused with
+  `UPSTREAM_ERROR` unless the new expiry is passed explicitly.
+- Expired previews are pruned from the state file whenever a preview is saved;
+  previews that were executed are kept for 24 hours (or the preview lifetime, if
+  that is longer), so a repeat is still refused.
+
+### Added
+- `Config.limit_sources` (`"set"` or `"default"` per limit),
+  `Config.effective_limits` (value and source), the `LIMIT_FIELDS` and
+  `ENV_LIMIT_DEFAULTS` constants in `capital_cli.core.config`, and
+  `RiskPolicy.limit_sources`. `Config.model_dump()` carries an extra
+  `limit_sources` key so a dump can be validated again for another environment
+  without taking demo defaults to live.
+- `capctl doctor` reports `max_position_size`, `max_working_order_size`,
+  `max_open_positions` and `limit_sources` besides `max_orders_per_day`.
+- Preview checks `exclusive_inputs` (a level cannot be combined with a distance
+  or amount for the same stop or take-profit) and `market_open` (positions only:
+  working orders can be placed while a market is closed). Check order:
+  `trading_enabled`, `epic_allowed`, `exclusive_inputs`, `daily_order_limit`,
+  `market_details`, `market_open`, `size`, then the size ceiling.
+- `PreviewResult.account_id` and `PreviewResult.suggested_size` (the nearest
+  valid size when only the increment failed); `suggested_size` is also in the
+  CLI preview output. Error code `PREVIEW_ACCOUNT_MISMATCH` (exit code 8): a
+  preview can be executed only on the account it was created on.
+- Error code `STREAMING_DISABLED` (exit code 5).
+- `remove_stop` / `remove_profit` on `amend_position` and `amend_order`,
+  `--remove-stop` / `--remove-profit` on `capctl trade amend-position` and
+  `amend-order`, and `amend_request` in the amend result.
+- `StreamService.portfolio_snapshots(duration=..., interval=...)`: portfolio
+  snapshots with price and P&L per open position (see `docs/sdk.md`).
+- `SessionManager.selected_account_id`.
+
+### Fixed
+- The test suites no longer read or write your state file: the offline suite and
+  the end-to-end suite use a private temporary one, so running them cannot spend
+  your daily order budget.
+
+### Notes
+- `CAP_PING_INTERVAL_S` is reserved and has no effect: the session is kept alive
+  by logging in again when it expires, and the stream sends its own keep-alive.
+  The setting is still accepted.
+
 ## [0.7.0] - 2026-11-29
 
 ### Changed

@@ -11,10 +11,10 @@
 | 2 | Invalid input | A flag or argument failed validation — check `--help` for the command |
 | 3 | Configuration | `.env` missing or incomplete — see below |
 | 4 | Safety policy | Trading disabled / confirmation missing / EPIC not allowed / risk limit |
-| 5 | Authentication | Wrong credentials or expired session — see below |
+| 5 | Authentication | Wrong credentials, expired session, or streaming disabled — see below |
 | 6 | Local rate limit | You're sending commands too fast; wait a second |
 | 7 | Broker / upstream | Capital.com rejected the request (market closed, insufficient funds, outage) |
-| 8 | Preview problem | Preview id wrong, older than 2 minutes, already executed, or its checks failed |
+| 8 | Preview problem | Preview id wrong, older than 2 minutes, already executed, its checks failed, or created on another account |
 
 ## Common problems
 
@@ -45,6 +45,64 @@ changes state.
 
 ### Exit 4: "Epic 'X' not in allowlist"
 Add the EPIC to `CAP_ALLOWED_EPICS` in `.env`.
+
+### Failed preview check: "Daily order limit reached (N/LIMIT today, resets at 00:00 UTC)"
+This is the `daily_order_limit` check of a preview: the preview command itself
+succeeds and shows the check as failed, and executing that preview exits 8
+(`PREVIEW_CHECKS_FAILED`). The day's order counter is at `CAP_MAX_ORDERS_PER_DAY`. The count resets at
+00:00 UTC. Unset, the limit is 20 on live and 200 on demo; `capctl doctor`
+shows the value in effect, how many orders are used, and whether you set the
+limit. Raising it on a live account raises your real-money exposure.
+The count is kept per state file, not per environment, so demo orders also count
+against the live limit (stricter, never looser); use a separate
+`CAPCTL_STATE_FILE` per environment to keep them apart.
+
+### Failed preview check: "Size X exceeds the limit of L set by CAP_MAX_POSITION_SIZE"
+A preview check (executing the preview exits 8, `PREVIEW_CHECKS_FAILED`). The size is above your size ceiling (`CAP_MAX_WORKING_ORDER_SIZE` for working
+orders). Unset, it is `1.0` on live and `100000` on demo. If the message adds
+that the broker minimum for the EPIC is above the limit, the market cannot be
+traded under that limit at all: foreign-exchange sizes are in currency units, so
+the live default of `1.0` blocks them until you raise the setting. Raise the
+limit only as far as your plan needs; on a live account that raises your
+real-money exposure.
+
+### Exit 4: "Open position limit reached (N/LIMIT)"
+Raised when you execute a position (`RISK_LIMIT`). Close a position or raise `CAP_MAX_OPEN_POSITIONS` (live `3`, demo `10` when
+unset).
+
+### Failed preview check: "Size X is not a multiple of the broker increment ..."
+The preview output has `suggested_size`, the nearest valid size. Use it, or pass
+`--auto-normalize-size` to the preview command.
+
+### Failed preview check: "Market X is not open for trading (status: ...)"
+The `market_open` check of a position preview failed (executing it exits 8) because the market is
+closed or suspended. Retry when it opens, or place a working order, which can be
+placed while a market is closed.
+
+### Exit 8: "Preview ... did not pass its checks and cannot be executed: ..."
+Error code `PREVIEW_CHECKS_FAILED`. The preview was stored but one or more
+checks failed; the message lists each failed check and why (SDK users also get
+them as `exc.details["failed_checks"]`). Fix the cause and run a new `trade preview-*`.
+
+### Exit 8: "Preview ... was created on account A, but the active account is B"
+Error code `PREVIEW_ACCOUNT_MISMATCH`. Switch back to account A, or create a new
+preview on the account you are using.
+
+### Exit 2: "Preview ... is a working-order preview. Execute it as a working order."
+Error code `INVALID_REQUEST`. The preview was made with `trade preview-order`;
+run `trade execute-order` with it. Nothing was sent and the preview is still
+unused.
+
+### Exit 2: "Preview ... is a position preview. Execute it as a position."
+Error code `INVALID_REQUEST`. The preview was made with `trade preview-position`;
+run `trade execute-position` with it. Nothing was sent and the preview is still
+unused.
+
+### Exit 2: "last_period must be at most 86400 seconds"
+`--last` / `last_period` is limited to 24 hours. For older history use
+`--from` and `--to` (ISO 8601, UTC). Activity windows are limited to 31 days per
+call ("The activity history window is limited to 31 days per call"); transactions
+return at most 100 rows, newest first, so narrow the window to reach older ones.
 
 ### Exit 8: "Preview ... expired"
 Previews are valid for 120 seconds. Run the preview command again and
@@ -81,9 +139,9 @@ commands reuse one login instead of re-authenticating each time, which is the
 main mitigation for this error; keep it enabled (set `CAP_PERSIST_SESSION=false`
 only if you need in-process-only tokens).
 
-### `WebSocket streaming is disabled`
+### `WebSocket streaming is disabled` (`STREAMING_DISABLED`, exit 5)
 Set `CAP_WS_ENABLED=true` in `.env`. Streaming also requires valid login
-credentials.
+credentials. Before 0.8.0 this failure carried the code `SESSION_EXPIRED`.
 
 ### Streaming shows no ticks
 Quiet markets tick rarely outside their trading hours. Try `BTCUSD`, which
@@ -99,7 +157,8 @@ lock file named in it, provided no other capctl process is running.
 Trade previews, the daily order counter, and (by default) the cached
 short-lived session token persist in `~/.config/capital-cli/state.json`
 (mode `0600`, override with `CAPCTL_STATE_FILE`) so they survive between
-commands. Deleting the file is safe (you'll just lose unexecuted previews
+commands. Expired previews are removed whenever a preview is saved, and executed
+ones after 24 hours (or the preview lifetime, if that is longer). Deleting the file is safe (you'll just lose unexecuted previews
 and have to log in again). Your API key/password are never written there.
 
 ## Still stuck?

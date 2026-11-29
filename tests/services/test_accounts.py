@@ -180,9 +180,8 @@ async def test_history_activity_endpoint_and_params(wired):
     assert fake.calls[0][0] == "GET"
     assert fake.calls[0][1] == "/history/activity"
     assert fake.calls[0][2]["params"] == {
-        "lastPeriod": 3600,
-        "from": "2024-01-01",
-        "to": "2024-01-02",
+        "from": "2024-01-01T00:00:00",
+        "to": "2024-01-02T00:00:00",
         "detailed": "true",
         "dealId": "D9",
     }
@@ -202,10 +201,9 @@ async def test_history_transactions_endpoint_and_params(wired):
     assert fake.calls[0][0] == "GET"
     assert fake.calls[0][1] == "/history/transactions"
     assert fake.calls[0][2]["params"] == {
-        "lastPeriod": 600,
         "type": "DEPOSIT",
-        "from": "2024-01-01",
-        "to": "2024-01-02",
+        "from": "2024-01-01T00:00:00",
+        "to": "2024-01-02T00:00:00",
     }
 
 

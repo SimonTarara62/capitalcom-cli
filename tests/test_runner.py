@@ -79,3 +79,31 @@ def test_init_state_applies_env_overrides(monkeypatch, tmp_path):
     # init_state writes os.environ directly; scrub so later tests are unaffected.
     for var in ("CAP_ENV", "CAP_DEFAULT_ACCOUNT_ID"):
         os.environ.pop(var, None)
+
+
+def test_run_adds_yes_hint_for_confirm_required(capsys):
+    from capital_cli.core.errors import ConfirmRequiredError
+
+    out = Output(json_mode=False)
+
+    async def _do():
+        raise ConfirmRequiredError()
+
+    with pytest.raises(typer.Exit):
+        run(out, _do)
+    # Rich wraps at the console width (80 columns on CI), so compare ignoring line breaks.
+    err = " ".join(capsys.readouterr().err.split())
+    assert "Explicit confirmation required. Pass --yes to proceed." in err
+
+
+def test_preview_account_mismatch_exit_code():
+    from capital_cli.core.errors import PreviewError
+
+    out = Output(json_mode=True)
+
+    async def _do():
+        raise PreviewError("wrong account", code=ErrorCode.PREVIEW_ACCOUNT_MISMATCH)
+
+    with pytest.raises(typer.Exit) as exc:
+        run(out, _do)
+    assert exc.value.exit_code == 8

@@ -7,8 +7,8 @@ from capital_cli.core.errors import (
 )
 
 
-def test_confirm_required_points_at_yes_flag():
-    assert "--yes" in ConfirmRequiredError().message
+def test_confirm_required_message_has_no_cli_flag():
+    assert ConfirmRequiredError().message == "Explicit confirmation required."
 
 
 def test_dry_run_points_at_env_var():

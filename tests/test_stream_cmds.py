@@ -167,3 +167,52 @@ def test_stream_prices_ndjson_one_line_per_tick(monkeypatch, mock_stream_three, 
     for ln in lines:
         obj = json.loads(ln)
         assert obj["epic"] == "GOLD"
+
+
+def _portfolio_positions():
+    return {
+        "positions": [
+            {
+                "position": {
+                    "dealId": "d1",
+                    "direction": "BUY",
+                    "size": 1,
+                    "level": 1990.0,
+                    "upl": 12.5,
+                    "currency": "USD",
+                },
+                "market": {"epic": "GOLD", "bid": 2000.0, "offer": 2001.0},
+            }
+        ]
+    }
+
+
+def test_stream_portfolio_json_lines_carry_price_and_pnl(runner, mock_stream, monkeypatch):
+    from capital_cli.core.config import reset_config
+
+    monkeypatch.setenv("CAP_WS_ENABLED", "true")
+    reset_config()
+
+    class _T:
+        async def list_positions(self, **kw):
+            return _portfolio_positions()
+
+    monkeypatch.setattr("capital_cli.services.streaming.TradingService", _T)
+    result = runner.invoke(
+        app, ["--json", "stream", "portfolio", "--duration", "1", "--interval", "0"]
+    )
+    assert result.exit_code == 0
+    lines = [json.loads(ln) for ln in result.stdout.strip().splitlines() if ln.strip()]
+    assert lines
+    first = lines[0]
+    assert first["prices"] == {"GOLD": 2000.0}
+    assert first["positions"][0]["pnl"] == 12.5
+    assert first["total_pnl"] == 12.5
+    assert first["timestamp"].endswith("Z")
+    assert mock_stream.subscribed == ["GOLD"]
+
+
+def test_stream_portfolio_exit_code_5_when_streaming_disabled(runner, mock_stream):
+    result = runner.invoke(app, ["--json", "stream", "portfolio", "--duration", "1"])
+    assert result.exit_code == 5
+    assert "STREAMING_DISABLED" in result.output

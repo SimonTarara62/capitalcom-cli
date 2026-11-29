@@ -101,7 +101,7 @@ def test_execute_position_blocked_without_yes(runner, mock_trade, monkeypatch):
     # Simulate guard raising when confirm is False.
     from capital_cli.core.errors import ConfirmRequiredError
 
-    def guard(confirm, preview_id=None):
+    def guard(confirm, preview_id=None, account_id=None):
         if not confirm:
             raise ConfirmRequiredError()
 
@@ -281,7 +281,7 @@ def test_amend_position_blocked_without_yes(runner, mock_trade, monkeypatch):
     risk = _arm_execution(monkeypatch)
     from capital_cli.core.errors import ConfirmRequiredError
 
-    def guard(confirm, preview_id=None):
+    def guard(confirm, preview_id=None, account_id=None):
         if not confirm:
             raise ConfirmRequiredError()
 
@@ -298,8 +298,57 @@ def test_amend_position_no_fields_is_usage_error(runner, mock_trade, monkeypatch
     mock_trade.put.assert_not_awaited()
 
 
+def test_amend_position_remove_stop_flag_reaches_service(runner, mock_trade, monkeypatch):
+    _arm_execution(monkeypatch)
+    current = MagicMock()
+    current.json = MagicMock(
+        return_value={
+            "position": {
+                "dealId": "D1",
+                "direction": "BUY",
+                "stopLevel": 90.0,
+                "profitLevel": 120.0,
+            },
+            "market": {"bid": 100.0, "offer": 101.0},
+        }
+    )
+    mock_trade.get = AsyncMock(return_value=current)
+    mock_trade.put.return_value.json.return_value = {"dealReference": "o_a"}
+    result = runner.invoke(
+        app, ["trade", "amend-position", "D1", "--remove-stop", "--yes", "--no-wait"]
+    )
+    assert result.exit_code == 0
+    mock_trade.put.assert_awaited_once()
+    assert mock_trade.put.await_args.kwargs["json"] == {"profitLevel": 120.0}
+
+
+def test_amend_position_remove_stop_with_stop_level_is_exit_2(runner, mock_trade, monkeypatch):
+    _arm_execution(monkeypatch)
+    result = runner.invoke(
+        app,
+        ["trade", "amend-position", "D1", "--remove-stop", "--stop-level", "5", "--yes"],
+    )
+    assert result.exit_code == 2
+    mock_trade.put.assert_not_awaited()
+
+
+def test_amend_order_remove_profit_with_profit_level_is_exit_2(runner, mock_trade, monkeypatch):
+    _arm_execution(monkeypatch)
+    result = runner.invoke(
+        app,
+        ["trade", "amend-order", "D2", "--remove-profit", "--profit-level", "5", "--yes"],
+    )
+    assert result.exit_code == 2
+    mock_trade.put.assert_not_awaited()
+
+
 def test_amend_position_with_yes(runner, mock_trade, monkeypatch):
     _arm_execution(monkeypatch)
+    current = MagicMock()
+    current.json = MagicMock(
+        return_value={"position": {"dealId": "D1", "direction": "BUY"}, "market": {}}
+    )
+    mock_trade.get = AsyncMock(return_value=current)
     mock_trade.put.return_value.json.return_value = {"dealReference": "o_a"}
     result = runner.invoke(
         app,
@@ -322,6 +371,14 @@ def test_amend_position_with_yes(runner, mock_trade, monkeypatch):
 
 def test_amend_order_with_yes(runner, mock_trade, monkeypatch):
     _arm_execution(monkeypatch)
+    # The order is read from the list first; the amend then keeps its stop.
+    listing = MagicMock()
+    listing.json = MagicMock(
+        return_value={
+            "workingOrders": [{"workingOrderData": {"dealId": "D2", "orderLevel": 2200.0}}]
+        }
+    )
+    mock_trade.get = AsyncMock(return_value=listing)
     mock_trade.put.return_value.json.return_value = {"dealReference": "o_b"}
     result = runner.invoke(
         app,
@@ -394,3 +451,34 @@ def test_execute_refused_repeat_exits_8(runner, mock_trade, monkeypatch, cmd):
     assert result.stdout == ""
     assert "PREVIEW_ALREADY_USED" in result.stderr
     assert "already executed" in result.stderr
+
+
+def test_preview_position_increment_hint_and_suggested_size(runner, mock_trade, monkeypatch):
+    sm = MagicMock()
+    sm.ensure_logged_in = AsyncMock()
+    monkeypatch.setattr("capital_cli.services.trading.get_session_manager", lambda: sm)
+    preview = MagicMock()
+    preview.preview_id = "PV1"
+    preview.normalized_request = {}
+    preview.checks = [
+        MagicMock(
+            model_dump=lambda: {
+                "check": "size",
+                "passed": False,
+                "message": "Size 0.0015 is not a multiple of the broker increment 0.001. "
+                "Nearest valid size is 0.002.",
+            }
+        )
+    ]
+    preview.all_checks_passed = False
+    preview.estimated_entry = None
+    preview.estimated_risk_notes = None
+    preview.suggested_size = 0.002
+    risk = MagicMock()
+    risk.preview_position = AsyncMock(return_value=preview)
+    monkeypatch.setattr("capital_cli.services.trading.get_risk_engine", lambda: risk)
+
+    result = runner.invoke(app, ["--json", "trade", "preview-position", "GOLD", "BUY", "0.0015"])
+    data = json.loads(result.stdout)
+    assert data["suggested_size"] == 0.002
+    assert "Re-run with --auto-normalize-size to use 0.002." in data["checks"][0]["message"]

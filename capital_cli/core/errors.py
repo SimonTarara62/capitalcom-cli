@@ -25,6 +25,7 @@ class ErrorCode:
     SESSION_EXPIRED = "SESSION_EXPIRED"
     SESSION_NOT_INITIALIZED = "SESSION_NOT_INITIALIZED"
     AUTH_FAILED = "AUTH_FAILED"
+    STREAMING_DISABLED = "STREAMING_DISABLED"
 
     # Rate limiting
     RATE_LIMITED_LOCAL = "RATE_LIMITED_LOCAL"
@@ -39,6 +40,7 @@ class ErrorCode:
     PREVIEW_EXPIRED = "PREVIEW_EXPIRED"
     PREVIEW_CHECKS_FAILED = "PREVIEW_CHECKS_FAILED"
     PREVIEW_ALREADY_USED = "PREVIEW_ALREADY_USED"
+    PREVIEW_ACCOUNT_MISMATCH = "PREVIEW_ACCOUNT_MISMATCH"
 
     # General errors
     INVALID_REQUEST = "INVALID_REQUEST"
@@ -106,7 +108,7 @@ class ConfirmRequiredError(CapitalCLIError):
 
     def __init__(
         self,
-        message: str = "Explicit confirmation required — pass --yes to proceed.",
+        message: str = "Explicit confirmation required.",
     ) -> None:
         super().__init__(ErrorCode.CONFIRM_REQUIRED, message)
 
@@ -180,8 +182,13 @@ class UpstreamError(CapitalCLIError):
 class PreviewError(CapitalCLIError):
     """Preview-related error."""
 
-    def __init__(self, message: str, code: str = ErrorCode.PREVIEW_NOT_FOUND) -> None:
-        super().__init__(code, message)
+    def __init__(
+        self,
+        message: str,
+        code: str = ErrorCode.PREVIEW_NOT_FOUND,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code, message, details)
 
 
 # ============================================================

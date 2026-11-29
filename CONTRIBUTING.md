@@ -30,6 +30,11 @@ CAPCTL_E2E=1 pytest tests/e2e -m e2e -v
 ```
 
 It opens and closes a minimum-size BTCUSD position on the **demo** account.
+The end-to-end suite uses a private temporary state file (exported as
+`CAPCTL_STATE_FILE`), never your own, so it cannot spend your daily order
+budget. Trading tests are gated further by `CAPCTL_E2E_TRADING=I_UNDERSTAND`,
+use minimum sizes, clean up in `finally`, and must never touch an order or
+position they did not create.
 
 ## Project layout
 

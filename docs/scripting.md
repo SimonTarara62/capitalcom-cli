@@ -36,10 +36,10 @@ Or point at a file with `--env-file /path/to/.env`.
 | 2 | Invalid input |
 | 3 | Configuration error (missing/invalid credentials) |
 | 4 | Safety policy block (trading disabled, dry-run, confirm required, epic not allowed, risk limit) |
-| 5 | Authentication/session failure |
+| 5 | Authentication/session failure, or streaming disabled (`STREAMING_DISABLED`) |
 | 6 | Local rate limit exceeded |
 | 7 | Broker / upstream API error |
-| 8 | Preview not found, expired, already used, or failed checks |
+| 8 | Preview not found, expired, already used, failed checks, or created on another account |
 | 130 | Interrupted (Ctrl-C) |
 
 Branch on them directly:
@@ -53,6 +53,29 @@ case $? in
   7) echo "broker/upstream error" ;;
 esac
 ```
+
+## Previews, amends and streams in scripts
+
+- Every preview is stored, passed or not. Check `all_checks_passed` in the
+  preview output before executing; executing a failed preview exits 8 with the
+  error code `PREVIEW_CHECKS_FAILED` and a message listing the failed checks
+  (the JSON error carries only the code and the message; SDK users also get
+  them as `exc.details["failed_checks"]`). A preview executed on another
+  account than it was created on exits 8 with `PREVIEW_ACCOUNT_MISMATCH`.
+- `trade preview-*` output has `suggested_size` (the nearest valid size when
+  only the broker increment failed, else `null`) and `normalized_request`
+  is always filled.
+- `trade amend-position` / `amend-order` carry over the stop, take-profit, level
+  and expiry you do not mention; use `--remove-stop` / `--remove-profit` to drop
+  one. The JSON result has the request that was sent as `amend_request`. An
+  unreadable position or order fails with `NOT_FOUND` (exit 1); an amend with
+  nothing to change exits 2 (`INVALID_REQUEST`).
+- `stream portfolio --json` prints one JSON line per snapshot with `positions`
+  (rows with `current_price` and `pnl`), `total_pnl`, `prices` (closing-side
+  price per EPIC, `null` before a price is known) and `timestamp`. With
+  `CAP_WS_ENABLED=false` it fails with `STREAMING_DISABLED` (exit 5).
+- `account history-activity --last` is at most 86400 seconds; for older rows use
+  `--from` / `--to` (UTC, up to 31 days for activity).
 
 ## Safe retries & ambiguous confirmations
 

@@ -538,3 +538,107 @@ def test_undeletable_stale_break_guard_times_out_without_spinning(state_file, mo
     assert "State file is locked" in outcome[0].message
     assert calls["n"] < 200
     assert lock.exists() and breaker.exists()
+
+
+# ----- pruning expired previews on save -----
+
+
+def _aged(seconds: int, **overrides) -> PreviewResult:
+    return _make_preview(
+        created_at=datetime.now(timezone.utc) - timedelta(seconds=seconds), **overrides
+    )
+
+
+def _raw_previews(path):
+    import json
+
+    return json.loads(path.read_text()).get("previews", {})
+
+
+def test_save_with_ttl_prunes_only_expired_records(state_file):
+    import json
+
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    old, young = _aged(121), _aged(119)
+    store.save_preview(old)
+    store.save_preview(young)
+    data = json.loads(state_file.read_text())
+    data["previews"]["garbage"] = {"created_at": "garbage"}
+    data["previews"]["nondict"] = "oops"
+    data["previews"]["nodate"] = {"preview_id": "nodate"}
+    state_file.write_text(json.dumps(data))
+
+    saved = _aged(1000)  # the one being saved is never removed, even if old
+    store.save_preview(saved, ttl_s=120)
+
+    previews = _raw_previews(state_file)
+    assert old.preview_id not in previews
+    assert young.preview_id in previews
+    assert saved.preview_id in previews
+    assert "garbage" in previews
+    assert "nondict" in previews
+    assert "nodate" in previews
+
+
+def test_save_without_ttl_prunes_nothing(state_file):
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    old = _aged(100000)
+    store.save_preview(old)
+    store.save_preview(_make_preview())
+    assert old.preview_id in _raw_previews(state_file)
+
+
+def test_many_expired_records_collapse_on_one_save(state_file):
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    for _ in range(400):
+        store.save_preview(_aged(500))
+    assert len(_raw_previews(state_file)) == 400
+    store.save_preview(_make_preview(), ttl_s=120)
+    assert len(_raw_previews(state_file)) == 1
+
+
+def _executed(seconds: int, **overrides) -> PreviewResult:
+    return _aged(seconds, executed_at=datetime.now(timezone.utc), **overrides)
+
+
+def test_executed_record_survives_short_ttl_but_not_a_day(state_file):
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    recent, ancient = _executed(121), _executed(25 * 3600)
+    store.save_preview(recent)
+    store.save_preview(ancient)
+    store.save_preview(_make_preview(), ttl_s=120)
+    previews = _raw_previews(state_file)
+    assert recent.preview_id in previews
+    assert ancient.preview_id not in previews
+
+
+def test_executed_record_with_unparseable_created_at_is_kept(state_file):
+    import json
+
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    store.save_preview(_make_preview())
+    data = json.loads(state_file.read_text())
+    data["previews"]["bad"] = {"created_at": "garbage", "executed_at": "2020-01-01T00:00:00Z"}
+    state_file.write_text(json.dumps(data))
+    store.save_preview(_make_preview(), ttl_s=120)
+    assert "bad" in _raw_previews(state_file)
+
+
+@pytest.mark.parametrize("age_h,pruned", [(25, False), (49, True)])
+def test_executed_record_kept_for_max_of_ttl_and_retention(age_h, pruned):
+    from capital_cli.core.state import _is_expired_record
+
+    now = datetime.now(timezone.utc)
+    created = now - timedelta(hours=age_h)
+    raw = {"created_at": created.isoformat(), "executed_at": created.isoformat()}
+    assert _is_expired_record(raw, now, 172800) is pruned

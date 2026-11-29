@@ -11,7 +11,6 @@ from rich.table import Table
 
 from capital_cli.cli.runner import run
 from capital_cli.services.streaming import StreamService
-from capital_cli.services.trading import TradingService
 
 app = typer.Typer(no_args_is_help=True, help="Real-time streaming: prices, alerts, portfolio.")
 
@@ -167,25 +166,24 @@ def portfolio(
     out = ctx.obj.out
 
     async def _do() -> dict[str, Any]:
-        positions = (await TradingService().list_positions()).get("positions", [])
-        epics = [
-            p.get("market", {}).get("epic") for p in positions if p.get("market", {}).get("epic")
-        ]
-        if not epics:
-            return {"positions": 0, "note": "No open positions to stream."}
         snapshots: list[dict[str, Any]] = []
-        last_emit = datetime.now(timezone.utc)
-        latest: dict[str, Any] = {}
-        async for tick in StreamService().portfolio(epics[:40], duration=duration):
-            latest[tick.epic] = (tick.bid + tick.offer) / 2
-            now = datetime.now(timezone.utc)
-            if (now - last_emit).total_seconds() >= interval:
-                snapshot = {"prices": dict(latest), "timestamp": tick.timestamp}
-                snapshots.append(snapshot)
-                last_emit = now
-                if out.json_mode:
-                    out.json_line(snapshot)
-        return {"positions": len(epics), "snapshots": snapshots[-50:]}
+        count: int | None = None
+        async for snap in StreamService().portfolio_snapshots(duration=duration, interval=interval):
+            rows = snap.positions
+            if count is None:
+                count = len(rows)
+            record = {
+                "prices": {r["epic"]: r["current_price"] for r in rows},
+                "positions": rows,
+                "total_pnl": snap.total_pnl,
+                "timestamp": snap.timestamp,
+            }
+            snapshots.append(record)
+            if out.json_mode:
+                out.json_line(record)
+        if not snapshots:
+            return {"positions": 0, "note": "No open positions to stream."}
+        return {"positions": count, "snapshots": snapshots[-50:]}
 
     data = run(out, _do, label="stream portfolio")
     if not out.json_mode:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from capital_cli.core.config import Config
 
@@ -18,6 +18,7 @@ class RiskPolicy:
     require_explicit_confirm: bool
     dry_run: bool
     preview_reuse: str = "block"
+    limit_sources: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_config(cls, config: Config) -> RiskPolicy:
@@ -31,4 +32,7 @@ class RiskPolicy:
             require_explicit_confirm=config.cap_require_explicit_confirm,
             dry_run=config.cap_dry_run,
             preview_reuse=config.cap_preview_reuse.value,
+            limit_sources={
+                name.removeprefix("cap_"): source for name, source in config.limit_sources.items()
+            },
         )

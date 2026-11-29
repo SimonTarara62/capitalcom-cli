@@ -69,6 +69,40 @@ asyncio.run(main())
 Read methods return parsed JSON (`dict`) mirroring the Capital.com API
 responses — the same payloads the CLI renders with `--json`.
 
+### Account history
+
+`app.accounts.history_activity(...)` and `history_transactions(...)` take
+`last_period` (seconds, at most 86400; a larger value raises `INVALID_REQUEST`
+locally) or `from_date` / `to_date` (ISO 8601, read as UTC; a bare date is
+midnight, a trailing `Z` or an offset is converted). With dates, `last_period`
+is ignored. For activity, a missing `to_date` is now and a missing `from_date`
+is one day before `to_date`; the broker serves one day per request, so the SDK
+fetches the window in consecutive day-sized requests (newest first, at most 31
+days, otherwise `INVALID_REQUEST`) and concatenates `activities`. A window where
+`from_date` is after `to_date` is refused. Transactions go out in one request;
+the broker returns at most 100 rows, newest first, so narrow the window to reach
+older rows.
+
+### Selected account
+
+`app.session.switch_account(account_id)` (or `login(account_id=...)`) records the
+choice in `app.session.selected_account_id`, and it is re-applied after every
+re-login (and, with `CAP_PERSIST_SESSION=true`, across processes) until
+`logout()`. Precedence: an explicit argument, then `CAP_DEFAULT_ACCOUNT_ID`, then
+the remembered selection. A switch that fails is not remembered.
+
+Only an explicit choice is remembered. A pinned account (`CAP_DEFAULT_ACCOUNT_ID`;
+the CLI's global `--account` option sets it for one invocation) is applied but
+not remembered: `selected_account_id` stays what it was, in memory and in the
+state file. A later run without the pin returns to the remembered selection.
+When there is no remembered selection, the cached session stays on the pinned
+account until it expires (then the broker's default account applies) or until
+the account is switched. `capctl session
+login --account ID` and `capctl session switch ID` are explicit choices.
+Switching to the account that is already active is not an error: the broker
+refuses it with `error.not-different.accountId`, and the switch returns `{}`
+and counts as done.
+
 ## Preview → execute (places a real demo order)
 
 Trade execution goes through the same two-phase flow and the same safety gates
@@ -117,6 +151,29 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+Every preview, passed or not, is stored and returned. Its checks run in this
+order: `trading_enabled`, `epic_allowed`, `exclusive_inputs` (a level cannot be
+combined with a distance or amount for the same stop or take-profit),
+`daily_order_limit`, `market_details`, `market_open` (positions only; working
+orders can be placed on a closed market), `size` (broker minimum, maximum and
+increment), then the size ceiling (`max_position_size` or
+`max_working_order_size`). A check that stops the run is the last one listed.
+`normalized_request` is always filled, with the effective size once known (a
+failed size check also keeps `requested_size`). `suggested_size` is the nearest
+valid size when only the increment failed, and `account_id` is the account the
+preview was created on.
+
+Executing a preview that did not pass raises `PreviewError` with code
+`PREVIEW_CHECKS_FAILED`; its message lists the failed checks and
+`details["failed_checks"]` holds them as `{"check", "message"}` dicts.
+Executing on another account than the preview's raises `PreviewError` with code
+`PREVIEW_ACCOUNT_MISMATCH`. The check uses the account this process believes is
+active: a process that shares a cached session with another process that
+switches account cannot see that switch, so re-check the account (for example
+with `app.session.details()`) before executing. Expired previews are pruned from
+the state file whenever a preview is saved; executed ones are kept for 24 hours
+(or the preview lifetime, if that is longer).
+
 Working orders follow the same shape with `PreviewWorkingOrderRequest` →
 `app.trading.preview_working_order(...)` → `app.trading.execute_working_order(preview_id, confirm=True)`.
 
@@ -129,6 +186,28 @@ internal cache) carries `executed_at` (UTC time of the claim) and
 until then). The `PreviewResult` object you received from `preview_position()` /
 `preview_working_order()` is not updated. Set `CAP_PREVIEW_REUSE=allow` to
 restore the old repeatable behaviour.
+
+## Amending positions and orders
+
+`app.trading.amend_position(deal_id, body={...}, confirm=True)` and
+`amend_order(...)` read the current position (or working order) first, then send
+a complete request, because the broker removes whatever an amend leaves out. The
+stop, take-profit, level and good-till date that `body` does not mention are
+carried over; what `body` contains wins. Pass `remove_stop=True` or
+`remove_profit=True` to remove that side on purpose (not together with a new
+value for it). The request that was sent is returned as `amend_request`.
+
+- A position or order that cannot be read raises `CapitalCLIError` with code
+  `NOT_FOUND`; an amend with nothing to change raises `INVALID_REQUEST`.
+- A trailing stop that is not being changed is re-sent as `trailingStop` plus a
+  `stopDistance` equal to its *current* distance from the closing-side price,
+  which can be tighter than the trail originally configured. When the current
+  price is not available, and always on working orders, it becomes a fixed stop
+  at its current level. This path follows the API's documented request shape
+  but is not yet verified against the broker.
+- A good-till-date working order whose expiry the broker did not report in UTC
+  is refused with `UPSTREAM_ERROR` before anything is sent, unless `body` gives
+  `goodTillDate`.
 
 In long-lived async hosts, note that state-file updates are synchronous and take a
 short lock: under contention from another process a call can block briefly (up
@@ -143,7 +222,9 @@ landed. There is no broker idempotency key, so never blindly re-run
 
 `app.stream.prices(...)` is an async generator that yields typed `PriceTick`
 models until `duration` seconds elapse, then closes the WebSocket. Streaming
-requires `CAP_WS_ENABLED=true`.
+requires `CAP_WS_ENABLED=true`; without it every stream method raises
+`SessionError` with code `STREAMING_DISABLED` (before 0.8.0 the code was
+`SESSION_EXPIRED`).
 
 ```python
 import asyncio
@@ -164,6 +245,29 @@ Other stream iterators: `app.stream.candles(epics, resolutions, ...)` (yields
 `OHLCBar`), `app.stream.alerts(epic, level, direction=..., ...)` (yields
 `StreamAlert`), and `app.stream.portfolio(epics, ...)` (yields `PriceTick`).
 
+`app.stream.portfolio_snapshots(duration=300.0, interval=5.0)` yields
+`PortfolioSnapshot` models with price and P&L per open position:
+
+```python
+async for snap in app.stream.portfolio_snapshots(duration=60, interval=5):
+    print(snap.timestamp, snap.total_pnl)
+    for row in snap.positions:
+        print(row["epic"], row["direction"], row["current_price"], row["pnl"])
+```
+
+- `snap.positions` is a list of rows with `deal_id`, `epic`, `direction`, `size`,
+  `open_level`, `current_price`, `pnl` and `currency`; `snap.total_pnl` is the sum
+  of the known `pnl` values and `snap.timestamp` is UTC ISO 8601.
+- `current_price` is the closing-side price (bid for a long, offer for a short),
+  from the latest tick, else from the position's market data, else `None`. `pnl`
+  is the broker's own figure (`upl`), or `None` when it is not reported.
+- The first snapshot is yielded at once; later ones at most once per `interval`
+  seconds, as ticks arrive. Each snapshot re-reads the open positions, so an
+  error from that read ends the stream, and positions opened or closed meanwhile
+  appear or disappear.
+- It ends at once, yielding nothing, when there are no open positions, and
+  subscribes to at most 40 EPICs.
+
 ## Risk policy
 
 `app.risk_policy` is a frozen snapshot of the limits the engine is enforcing —
@@ -181,7 +285,23 @@ policy.max_orders_per_day        # int — daily order counter ceiling
 policy.require_explicit_confirm  # bool — mutations need confirm=True
 policy.dry_run                   # bool — blocks all executions when true
 policy.preview_reuse             # str — "block" (default), "allow" or "ask" (CAP_PREVIEW_REUSE)
+policy.limit_sources             # dict — "set" or "default" per limit, keyed max_position_size, ...
 ```
+
+The four limits default by environment when unset: live `1.0` / `1.0` size, `3`
+open positions, `20` orders a day; demo `100000` / `100000`, `10`, `200`. Any
+`cap_env` other than `demo` gets the live values, and a value you set always
+wins (a blank value counts as unset). `policy.limit_sources` says which limits
+you set. On the config, `app.config.limit_sources` and `app.config.effective_limits`
+(`{name: {"value", "source"}}`) give the same view, `LIMIT_FIELDS` and
+`ENV_LIMIT_DEFAULTS` in `capital_cli.core.config` list the limits and their
+defaults, and `app.config.model_dump()` carries a `limit_sources` key so a dump
+can be validated again for another environment without taking demo defaults to
+live. To copy a config or move it to another environment, use
+`app.config.model_copy(update={...})`, or `model_dump()` followed by
+`model_validate()`; a config rebuilt from raw attribute values (or built with
+`model_construct`) treats every limit as explicitly set. Raising a limit on a
+live account raises your real-money exposure.
 
 The snapshot is read-only; it reflects the config, not live counters. The
 authoritative checks still run inside the engine on every preview/execute, so a
@@ -196,11 +316,11 @@ relevant ones:
 - `PreviewPositionRequest`, `PreviewWorkingOrderRequest` — inputs to the preview
   methods.
 - `PreviewResult` — returned by the preview methods (`preview_id`, `checks`,
-  `all_checks_passed`, `estimated_entry`, `normalized_request`, `executed_at`,
-  `deal_reference`, `is_expired()`).
+  `all_checks_passed`, `estimated_entry`, `normalized_request`, `suggested_size`,
+  `account_id`, `executed_at`, `deal_reference`, `is_expired()`).
 - `RiskCheck` — a single named check (`check`, `passed`, `message`).
 - `Direction`, `WorkingOrderType`, `PriceResolution` — enums for request fields.
-- `PriceTick`, `OHLCBar`, `StreamAlert` — yielded by the streaming iterators.
+- `PriceTick`, `OHLCBar`, `StreamAlert`, `PortfolioSnapshot` — yielded by the streaming iterators.
 
 The read methods (`app.markets.*`, `app.accounts.*`, `app.watchlists.*`,
 `app.trading.list_*`) return parsed JSON `dict`s rather than models, matching the

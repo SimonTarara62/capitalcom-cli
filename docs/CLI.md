@@ -411,8 +411,8 @@ $ capctl account history-activity [OPTIONS]
 **Options**:
 
 * `--last <int>`: Last N seconds (max 86400).  [default: 600]
-* `--from <str>`: Start ISO 8601.
-* `--to <str>`: End ISO 8601.
+* `--from <str>`: Start, ISO 8601 in UTC (a bare date means midnight).
+* `--to <str>`: End, ISO 8601 in UTC (a bare date means midnight).
 * `--detailed`: Include full activity details.
 * `--deal-id <str>`: Filter to a single deal ID.
 * `--help`: Show this message and exit.
@@ -429,10 +429,10 @@ $ capctl account history-transactions [OPTIONS]
 
 **Options**:
 
-* `--last <int>`: Last N seconds.  [default: 600]
+* `--last <int>`: Last N seconds (max 86400).  [default: 600]
 * `--type <str>`: Transaction type filter.
-* `--from <str>`: Start ISO 8601.
-* `--to <str>`: End ISO 8601.
+* `--from <str>`: Start, ISO 8601 in UTC (a bare date means midnight).
+* `--to <str>`: End, ISO 8601 in UTC (a bare date means midnight).
 * `--help`: Show this message and exit.
 
 ### `capctl account topup`
@@ -739,6 +739,8 @@ $ capctl trade amend-position [OPTIONS] {deal_id}
 * `--profit-distance <float>`
 * `--guaranteed-stop / --no-guaranteed-stop`: Toggle guaranteed stop.
 * `--trailing-stop / --no-trailing-stop`: Toggle trailing stop.
+* `--remove-stop`: Remove the stop.
+* `--remove-profit`: Remove the take-profit.
 * `-y, --yes`: Confirm the amendment.
 * `--wait / --no-wait`: Wait for broker confirmation.  [default: wait]
 * `--timeout <float>`: [default: 15.0]
@@ -766,6 +768,8 @@ $ capctl trade amend-order [OPTIONS] {deal_id}
 * `--stop-distance <float>`
 * `--profit-level <float>`
 * `--profit-distance <float>`
+* `--remove-stop`: Remove the stop.
+* `--remove-profit`: Remove the take-profit.
 * `-y, --yes`: Confirm the amendment.
 * `--wait / --no-wait`: Wait for broker confirmation.  [default: wait]
 * `--timeout <float>`: [default: 15.0]

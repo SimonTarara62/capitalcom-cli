@@ -2,6 +2,10 @@
 and env-override guard tests) and an SDK app builder that applies env overrides
 with clean singleton isolation. Imported by the negative/positive e2e modules.
 
+e2e never reads or writes the user's state file, so it cannot spend their daily
+order budget: CLI subprocesses and in-process SDK tests share the private file
+named by CAPCTL_STATE_FILE (set by the e2e conftest), falling back to STATE_FILE.
+
 SECURITY: never reads or prints .env contents; only sets CAP_ENV_FILE to its path.
 """
 
@@ -61,10 +65,20 @@ def run_cli(*args: str, env_overrides: dict[str, str] | None = None) -> CliResul
 
     env_overrides lets a negative test force a guard (e.g. CAP_ALLOW_TRADING=false)
     without touching the account. Paces 1.2s to respect the 1 req/s login limit.
+
+    Demo only: ``--live`` is refused and CAP_ENV=demo is forced into the
+    subprocess unless ``env_overrides`` sets CAP_ENV itself.
     """
     import os
 
-    env = dict(os.environ, CAP_ENV_FILE=str(ENV_FILE), CAPCTL_STATE_FILE=str(STATE_FILE))
+    import pytest
+
+    if "--live" in args:
+        pytest.fail("e2e tests run only against the demo environment (--live was passed)")
+    state_file = os.environ.get("CAPCTL_STATE_FILE") or str(STATE_FILE)
+    env = dict(
+        os.environ, CAP_ENV_FILE=str(ENV_FILE), CAPCTL_STATE_FILE=state_file, CAP_ENV="demo"
+    )
     if env_overrides:
         env.update(env_overrides)
     proc = subprocess.run(
@@ -111,8 +125,13 @@ def sdk_app(env_overrides: dict[str, str] | None = None):
         os.environ.update(env_overrides)
     _reset_all_singletons()
     try:
+        import pytest
+
+        from capital_cli.core.config import CapEnv, get_config
         from capital_cli.sdk import CapitalComApp
 
+        if get_config().cap_env != CapEnv.DEMO:
+            pytest.fail("e2e tests run only against the demo environment")
         yield CapitalComApp()
     finally:
         for k, v in saved.items():
