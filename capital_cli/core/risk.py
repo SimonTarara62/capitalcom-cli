@@ -7,11 +7,16 @@ from typing import Any
 
 from .config import get_config
 from .errors import (
+    CapitalCLIError,
     ConfirmRequiredError,
     DryRunError,
+    ErrorCode,
     PreviewError,
+    RateLimitError,
     RiskLimitError,
+    SessionError,
     TradingDisabledError,
+    UpstreamError,
 )
 from .http_client import get_client
 from .models import (
@@ -24,6 +29,24 @@ from .models import (
 from .state import get_state_store
 
 logger = logging.getLogger(__name__)
+
+
+def order_definitely_not_accepted(exc: BaseException) -> bool:
+    """True only when a failed order POST certainly did not reach the broker.
+
+    That is a 4xx upstream response, an auth failure (401/403), or the local
+    rate limiter (request never sent). Anything else (timeout/network error
+    with no status, 5xx, unknown exceptions, cancellation) is ambiguous: the
+    order may have landed, so the preview claim must be kept.
+    """
+    if isinstance(exc, RateLimitError):
+        return True
+    if isinstance(exc, SessionError):
+        return exc.code == ErrorCode.AUTH_FAILED
+    if isinstance(exc, UpstreamError):
+        status = exc.details.get("status_code")
+        return isinstance(status, int) and 400 <= status <= 499
+    return False
 
 
 def _safe_positive_float(value: Any, default: float) -> float:
@@ -410,6 +433,73 @@ class RiskEngine:
             raise PreviewError(f"Preview {preview_id} expired", code="PREVIEW_EXPIRED")
 
         return preview
+
+    def claim_preview(self, preview_id: str) -> PreviewResult:
+        """Claim a preview for a single execution (call right before the POST).
+
+        In ``allow`` mode this only returns the preview. Otherwise the claim is
+        persisted to the state file and the cache; a preview already claimed
+        (in this process or any other) raises PREVIEW_ALREADY_USED. Store
+        errors propagate: if the claim cannot be recorded, the order must not
+        be sent.
+        """
+        preview = self.get_preview(preview_id)
+        if not self.config.preview_single_use:
+            return preview
+
+        now = datetime.now(timezone.utc)
+        deal_reference = preview.deal_reference
+        already_used = preview.executed_at is not None
+        if not already_used:
+            existing = self.state.claim_preview(preview, now)
+            if existing is not None:
+                already_used = True
+                deal_reference = existing.deal_reference or deal_reference
+        if already_used:
+            if deal_reference:
+                message = (
+                    f"Preview {preview_id} was already executed "
+                    f"(deal reference {deal_reference}). Create a new preview to trade again."
+                )
+            else:
+                message = (
+                    f"Preview {preview_id} was already submitted and its outcome is unknown. "
+                    "Check open positions and orders before creating a new preview."
+                )
+            raise PreviewError(message, code=ErrorCode.PREVIEW_ALREADY_USED)
+
+        claimed = preview.model_copy(update={"executed_at": now})
+        self._preview_cache[preview_id] = claimed
+        return claimed
+
+    def release_preview_claim(self, preview_id: str) -> None:
+        """Clear a claim after the broker definitely did not accept the order."""
+        if not self.config.preview_single_use:
+            return
+        cached = self._preview_cache.get(preview_id)
+        if cached is not None:
+            self._preview_cache[preview_id] = cached.model_copy(
+                update={"executed_at": None, "deal_reference": None}
+            )
+        self.state.release_preview_claim(preview_id)
+
+    def record_preview_execution(self, preview_id: str, deal_reference: str | None) -> None:
+        """Remember the broker deal reference on a claimed preview (best effort).
+
+        The order is already placed and the claim already persisted, so a
+        store failure here is logged and swallowed.
+        """
+        if not self.config.preview_single_use or not deal_reference:
+            return
+        cached = self._preview_cache.get(preview_id)
+        if cached is not None:
+            self._preview_cache[preview_id] = cached.model_copy(
+                update={"deal_reference": deal_reference}
+            )
+        try:
+            self.state.set_preview_deal_reference(preview_id, deal_reference)
+        except (OSError, CapitalCLIError) as e:
+            logger.warning(f"Could not store deal reference for preview {preview_id}: {e}")
 
     def validate_execution_guards(self, *, confirm: bool, preview_id: str | None = None) -> None:
         """

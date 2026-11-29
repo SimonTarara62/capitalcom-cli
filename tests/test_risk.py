@@ -280,3 +280,184 @@ async def test_working_order_preview_persists_type_level_to_state_file(tmp_path)
         cfg.cap_allowed_epics = ""
         cfg.cap_max_position_size = 1.0
         cfg.cap_max_working_order_size = 1.0
+
+
+# ----- single-use preview claim -----
+
+
+def _claim_engine(tmp_path, mode="block"):
+    from capital_cli.core.config import PreviewReuse, get_config
+    from capital_cli.core.state import StateStore
+
+    get_config().cap_preview_reuse = PreviewReuse(mode)
+    engine = RiskEngine()
+    engine.state = StateStore(path=tmp_path / "state.json")
+    return engine
+
+
+def _saved_preview(engine, created_at=None):
+    from capital_cli.core.models import PreviewResult
+
+    kwargs = {"created_at": created_at} if created_at else {}
+    preview = PreviewResult(
+        normalized_request={"epic": "X"}, checks=[], all_checks_passed=True, **kwargs
+    )
+    engine._preview_cache[preview.preview_id] = preview
+    engine.state.save_preview(preview)
+    return preview.preview_id
+
+
+def _unknown_msg(pid):
+    return (
+        f"Preview {pid} was already submitted and its outcome is unknown. "
+        "Check open positions and orders before creating a new preview."
+    )
+
+
+def _known_msg(pid, ref):
+    return (
+        f"Preview {pid} was already executed (deal reference {ref}). "
+        "Create a new preview to trade again."
+    )
+
+
+@pytest.mark.parametrize("mode", ["block", "ask"])
+def test_second_claim_refused_with_unknown_outcome(tmp_path, mode):
+    from capital_cli.core.errors import PreviewError
+
+    engine = _claim_engine(tmp_path, mode)
+    pid = _saved_preview(engine)
+    claimed = engine.claim_preview(pid)
+    assert claimed.executed_at is not None
+    with pytest.raises(PreviewError) as exc:
+        engine.claim_preview(pid)
+    assert exc.value.code == "PREVIEW_ALREADY_USED"
+    assert exc.value.message == _unknown_msg(pid)
+
+
+def test_refusal_names_deal_reference_after_record(tmp_path):
+    from capital_cli.core.errors import PreviewError
+
+    engine = _claim_engine(tmp_path)
+    pid = _saved_preview(engine)
+    engine.claim_preview(pid)
+    engine.record_preview_execution(pid, "o_ref1")
+    with pytest.raises(PreviewError) as exc:
+        engine.claim_preview(pid)
+    assert exc.value.message == _known_msg(pid, "o_ref1")
+
+
+def test_new_engine_same_state_refuses_naming_reference(tmp_path):
+    from capital_cli.core.errors import PreviewError
+
+    engine = _claim_engine(tmp_path)
+    pid = _saved_preview(engine)
+    engine.claim_preview(pid)
+    engine.record_preview_execution(pid, "o_ref1")
+    other = _claim_engine(tmp_path)
+    with pytest.raises(PreviewError) as exc:
+        other.claim_preview(pid)
+    assert exc.value.code == "PREVIEW_ALREADY_USED"
+    assert exc.value.message == _known_msg(pid, "o_ref1")
+
+
+def test_cache_alone_refuses_when_state_file_deleted(tmp_path):
+    from capital_cli.core.errors import PreviewError
+
+    engine = _claim_engine(tmp_path)
+    pid = _saved_preview(engine)
+    engine.claim_preview(pid)
+    (tmp_path / "state.json").unlink()
+    with pytest.raises(PreviewError) as exc:
+        engine.claim_preview(pid)
+    assert exc.value.code == "PREVIEW_ALREADY_USED"
+
+
+def test_release_allows_next_claim(tmp_path):
+    engine = _claim_engine(tmp_path)
+    pid = _saved_preview(engine)
+    engine.claim_preview(pid)
+    engine.release_preview_claim(pid)
+    assert engine._preview_cache[pid].executed_at is None
+    assert engine.state.load_preview(pid).executed_at is None
+    assert engine.claim_preview(pid).executed_at is not None
+
+
+def test_allow_mode_writes_no_claim(tmp_path):
+    engine = _claim_engine(tmp_path, "allow")
+    pid = _saved_preview(engine)
+    assert engine.claim_preview(pid).executed_at is None
+    assert engine.claim_preview(pid).executed_at is None
+    engine.record_preview_execution(pid, "o_ref1")
+    engine.release_preview_claim(pid)
+    stored = engine.state.load_preview(pid)
+    assert stored.executed_at is None
+    assert stored.deal_reference is None
+
+
+def test_expired_claimed_preview_is_deleted(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from capital_cli.core.errors import PreviewError
+
+    engine = _claim_engine(tmp_path)
+    pid = _saved_preview(engine, created_at=datetime.now(timezone.utc) - timedelta(hours=1))
+    engine.state.claim_preview(engine._preview_cache[pid], datetime.now(timezone.utc))
+    with pytest.raises(PreviewError) as exc:
+        engine.claim_preview(pid)
+    assert exc.value.code == "PREVIEW_EXPIRED"
+    assert engine.state.load_preview(pid) is None
+
+
+def test_execution_guards_do_not_refuse_claimed_preview(tmp_path):
+    from capital_cli.core.config import get_config
+
+    get_config().cap_allow_trading = True
+    engine = _claim_engine(tmp_path)
+    pid = _saved_preview(engine)
+    engine.claim_preview(pid)
+    engine.validate_execution_guards(confirm=True, preview_id=pid)
+
+
+def test_record_execution_swallows_store_errors(tmp_path):
+    engine = _claim_engine(tmp_path)
+    pid = _saved_preview(engine)
+    engine.claim_preview(pid)
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    engine.state.set_preview_deal_reference = boom
+    engine.record_preview_execution(pid, "o_ref1")
+    assert engine._preview_cache[pid].deal_reference == "o_ref1"
+
+
+def test_claim_fails_closed_when_store_raises(tmp_path):
+    engine = _claim_engine(tmp_path)
+    pid = _saved_preview(engine)
+
+    def boom(*_a, **_k):
+        raise OSError("read-only")
+
+    engine.state.claim_preview = boom
+    with pytest.raises(OSError):
+        engine.claim_preview(pid)
+    assert engine._preview_cache[pid].executed_at is None
+
+
+def test_order_definitely_not_accepted_rule():
+    import asyncio
+
+    from capital_cli.core.errors import RateLimitError, SessionError, UpstreamError
+    from capital_cli.core.risk import order_definitely_not_accepted as rule
+
+    for status in (400, 404, 429):
+        assert rule(UpstreamError("x", status_code=status)) is True
+    assert rule(SessionError("x", code="AUTH_FAILED")) is True
+    assert rule(RateLimitError()) is True
+    assert rule(UpstreamError("Request failed after 3 attempts: timeout")) is False
+    for status in (500, 502, 504):
+        assert rule(UpstreamError("x", status_code=status)) is False
+    assert rule(SessionError("x")) is False
+    assert rule(RuntimeError("x")) is False
+    assert rule(asyncio.CancelledError()) is False
