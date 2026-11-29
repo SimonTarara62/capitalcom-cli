@@ -101,3 +101,40 @@ def test_risk_engine_daily_counter_uses_store(state_file):
     check = RiskEngine()._check_daily_limit()
     assert check.passed is True
     assert "1/" in check.message
+
+
+def test_preview_result_new_fields_default_to_none():
+    preview = _make_preview()
+    assert preview.executed_at is None
+    assert preview.deal_reference is None
+
+
+def test_preview_result_new_fields_round_trip_json():
+    executed = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    preview = _make_preview(executed_at=executed, deal_reference="DR1")
+    restored = PreviewResult.model_validate(preview.model_dump(mode="json"))
+    assert restored.executed_at == executed
+    assert restored.executed_at.tzinfo is not None
+    assert restored.deal_reference == "DR1"
+    again = PreviewResult.model_validate_json(preview.model_dump_json())
+    assert again.executed_at == executed and again.deal_reference == "DR1"
+
+
+def test_load_preview_from_06x_record_without_new_keys(state_file):
+    import json
+
+    from capital_cli.core.state import StateStore
+
+    record = {
+        "preview_id": "old-1",
+        "normalized_request": {"epic": "GOLD"},
+        "checks": [],
+        "all_checks_passed": True,
+        "estimated_entry": None,
+        "estimated_risk_notes": None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    state_file.write_text(json.dumps({"previews": {"old-1": record}}))
+    loaded = StateStore().load_preview("old-1")
+    assert loaded is not None
+    assert loaded.executed_at is None and loaded.deal_reference is None

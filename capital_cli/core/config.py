@@ -24,6 +24,14 @@ class CapEnv(str, Enum):
     LIVE = "live"
 
 
+class PreviewReuse(str, Enum):
+    """Policy for executing a preview that was already executed."""
+
+    BLOCK = "block"
+    ALLOW = "allow"
+    ASK = "ask"
+
+
 def _resolve_env_file() -> str | None:
     """
     Resolve which .env file to load.
@@ -84,7 +92,16 @@ class Config(BaseSettings):
 
     # Internal defaults
     cap_preview_cache_ttl_s: int = Field(default=120)
+    cap_preview_reuse: PreviewReuse = Field(
+        default=PreviewReuse.BLOCK,
+        description="Re-executing an already-executed preview: block (default), allow, or ask.",
+    )
     cap_ping_interval_s: int = Field(default=480)
+
+    @field_validator("cap_preview_reuse", mode="before")
+    @classmethod
+    def normalize_preview_reuse(cls, v: object) -> object:
+        return v.strip().lower() if isinstance(v, str) else v
 
     @field_validator("cap_log_level")
     @classmethod
@@ -103,6 +120,11 @@ class Config(BaseSettings):
                 "Specify allowed EPICs (or 'ALL' for unrestricted)."
             )
         return self
+
+    @property
+    def preview_single_use(self) -> bool:
+        """True unless previews may be executed more than once."""
+        return self.cap_preview_reuse is not PreviewReuse.ALLOW
 
     @property
     def base_url(self) -> str:
