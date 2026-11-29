@@ -19,9 +19,17 @@ def _credentials(monkeypatch, tmp_path):
     monkeypatch.setenv("CAP_ENV_FILE", str(env))
     from capital_cli.core.config import reset_config
 
+    monkeypatch.setenv("CAPCTL_STATE_FILE", str(tmp_path / "state.json"))
+    from capital_cli.core.risk import reset_risk_engine
+    from capital_cli.core.state import reset_state_store
+
     reset_config()
+    reset_state_store()
+    reset_risk_engine()
     yield
     reset_config()
+    reset_state_store()
+    reset_risk_engine()
 
 
 @pytest.fixture

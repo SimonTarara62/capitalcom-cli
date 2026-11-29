@@ -2,6 +2,10 @@
 and env-override guard tests) and an SDK app builder that applies env overrides
 with clean singleton isolation. Imported by the negative/positive e2e modules.
 
+e2e never reads or writes the user's state file, so it cannot spend their daily
+order budget: CLI subprocesses and in-process SDK tests share the private file
+named by CAPCTL_STATE_FILE (set by the e2e conftest), falling back to STATE_FILE.
+
 SECURITY: never reads or prints .env contents; only sets CAP_ENV_FILE to its path.
 """
 
@@ -64,7 +68,8 @@ def run_cli(*args: str, env_overrides: dict[str, str] | None = None) -> CliResul
     """
     import os
 
-    env = dict(os.environ, CAP_ENV_FILE=str(ENV_FILE), CAPCTL_STATE_FILE=str(STATE_FILE))
+    state_file = os.environ.get("CAPCTL_STATE_FILE") or str(STATE_FILE)
+    env = dict(os.environ, CAP_ENV_FILE=str(ENV_FILE), CAPCTL_STATE_FILE=state_file)
     if env_overrides:
         env.update(env_overrides)
     proc = subprocess.run(
