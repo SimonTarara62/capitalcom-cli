@@ -374,3 +374,23 @@ def test_preview_position_passes_auto_normalize_flag(runner, monkeypatch):
     )
     assert result.exit_code == 0
     assert risk.preview_position.await_args.args[0].auto_normalize_size is True
+
+
+@pytest.mark.parametrize("cmd", ["execute-position", "execute-order"])
+def test_execute_refused_repeat_exits_8(runner, mock_trade, monkeypatch, cmd):
+    from capital_cli.core.errors import PreviewError
+
+    msg = (
+        "Preview p1 was already executed (deal reference o_ref1). "
+        "Create a new preview to trade again."
+    )
+    method = "execute_position" if cmd == "execute-position" else "execute_working_order"
+    monkeypatch.setattr(
+        f"capital_cli.services.trading.TradingService.{method}",
+        AsyncMock(side_effect=PreviewError(msg, code="PREVIEW_ALREADY_USED")),
+    )
+    result = runner.invoke(app, ["--json", "trade", cmd, "p1", "--yes"])
+    assert result.exit_code == 8
+    assert result.stdout == ""
+    assert "PREVIEW_ALREADY_USED" in result.stderr
+    assert "already executed" in result.stderr

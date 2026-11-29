@@ -101,7 +101,12 @@ class Config(BaseSettings):
     @field_validator("cap_preview_reuse", mode="before")
     @classmethod
     def normalize_preview_reuse(cls, v: object) -> object:
-        return v.strip().lower() if isinstance(v, str) else v
+        if not isinstance(v, str):
+            return v
+        value = v.strip().lower()
+        if value not in {m.value for m in PreviewReuse}:
+            raise ValueError(f"CAP_PREVIEW_REUSE must be one of: block, allow, ask (got '{v}')")
+        return value
 
     @field_validator("cap_log_level")
     @classmethod

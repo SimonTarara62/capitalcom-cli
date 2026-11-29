@@ -17,6 +17,7 @@ class RiskPolicy:
     max_orders_per_day: int
     require_explicit_confirm: bool
     dry_run: bool
+    preview_reuse: str = "block"
 
     @classmethod
     def from_config(cls, config: Config) -> RiskPolicy:
@@ -29,4 +30,5 @@ class RiskPolicy:
             max_orders_per_day=config.cap_max_orders_per_day,
             require_explicit_confirm=config.cap_require_explicit_confirm,
             dry_run=config.cap_dry_run,
+            preview_reuse=config.cap_preview_reuse.value,
         )

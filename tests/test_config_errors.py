@@ -86,3 +86,14 @@ def test_preview_reuse_unknown_value_is_config_invalid(monkeypatch):
         _fresh_config(monkeypatch, "sometimes")
     assert not isinstance(exc.value, ConfigMissingError)
     assert exc.value.code == ErrorCode.CONFIG_INVALID
+
+
+def test_preview_reuse_error_names_the_variable(monkeypatch):
+    import pytest
+
+    from capital_cli.core.errors import ConfigError
+
+    with pytest.raises(ConfigError) as exc:
+        _fresh_config(monkeypatch, "sometimes")
+    assert "CAP_PREVIEW_REUSE" in str(exc.value)
+    assert "block, allow, ask" in str(exc.value)

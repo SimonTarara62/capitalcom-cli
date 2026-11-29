@@ -170,3 +170,44 @@ def test_sdk_watchlist_create_requires_confirm(monkeypatch):
         # rebuild from their own env (test isolation).
         reset_risk_engine()
         reset_config()
+
+
+def _policy_for(monkeypatch, reuse=None):
+    monkeypatch.setenv("CAP_ENV", "demo")
+    monkeypatch.setenv("CAP_API_KEY", "k")
+    monkeypatch.setenv("CAP_IDENTIFIER", "id@example.com")
+    monkeypatch.setenv("CAP_API_PASSWORD", "pw")
+    if reuse is None:
+        monkeypatch.delenv("CAP_PREVIEW_REUSE", raising=False)
+    else:
+        monkeypatch.setenv("CAP_PREVIEW_REUSE", reuse)
+    from capital_cli.core.config import reset_config
+
+    reset_config()
+    from capital_cli.sdk import CapitalComConfig, RiskPolicy
+
+    return RiskPolicy.from_config(CapitalComConfig.from_env())
+
+
+def test_risk_policy_preview_reuse_default_block(monkeypatch):
+    assert _policy_for(monkeypatch).preview_reuse == "block"
+
+
+def test_risk_policy_preview_reuse_ask(monkeypatch):
+    assert _policy_for(monkeypatch, "ask").preview_reuse == "ask"
+
+
+def test_risk_policy_constructible_with_old_fields():
+    from capital_cli.sdk import RiskPolicy
+
+    p = RiskPolicy(
+        allow_trading=False,
+        allowed_epics=[],
+        max_position_size=1.0,
+        max_working_order_size=1.0,
+        max_open_positions=1,
+        max_orders_per_day=1,
+        require_explicit_confirm=True,
+        dry_run=False,
+    )
+    assert p.preview_reuse == "block"
