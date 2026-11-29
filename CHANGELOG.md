@@ -26,6 +26,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the old demo limits (20 orders a day, 3 positions, size 1.0), set them
   explicitly. `.env.example` no longer sets the four limits, so a copy follows
   the environment default.
+
+  Upgrade note: a `.env` copied from the old example sets the four limits
+  explicitly, so demo keeps 20 orders a day, 3 open positions and size 1.0 /
+  1.0 until those lines are removed or commented out.
 - **`amend-position` / `amend-order` keep what you do not mention.** The broker
   removes whatever a PUT leaves out, so amending only the stop used to drop the
   take-profit (and the reverse), and amending an order's level could drop its
@@ -55,7 +59,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reaching the broker.
 - **Streaming disabled has its own code.** `CAP_WS_ENABLED=false` now raises
   `STREAMING_DISABLED` (it was `SESSION_EXPIRED`). The exit code is unchanged
-  (5).
+  (5). `capctl stream portfolio` with streaming disabled now exits 5 even when
+  there are no open positions: the disabled check comes first.
 - **`capctl stream portfolio` output.** Each JSON snapshot now has `positions`
   (one row per position: price and P&L) and `total_pnl` besides `prices` and
   `timestamp`. `prices` holds the closing-side price (bid for a long, offer for
@@ -78,10 +83,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   logout. With `CAP_PERSIST_SESSION=true` (the default) it is stored with the
   session in the state file, so it also holds across commands. Precedence:
   explicit argument, then `CAP_DEFAULT_ACCOUNT_ID`, then the remembered
-  selection. A switch that fails is not remembered.
+  selection. A switch that fails is not remembered. The account set by
+  `CAP_DEFAULT_ACCOUNT_ID` (or the CLI's global `--account` option) is applied
+  but never remembered as the selection.
+- **Switching to the account that is already active is not an error.** The
+  broker refuses it (`error.not-different.accountId`); the switch now returns
+  `{}` and counts as done.
+- **A preview executes only as its own kind.** Executing a working-order preview
+  as a position, or a position preview as a working order, is refused with
+  `INVALID_REQUEST` (exit code 2) before anything is sent; the preview stays
+  unused.
+- **`amend-order` refuses an expiry it cannot carry over.** A good-till-date
+  order whose expiry the broker did not report in UTC is refused with
+  `UPSTREAM_ERROR` unless the new expiry is passed explicitly.
 - Expired previews are pruned from the state file whenever a preview is saved;
-  previews that were executed are kept for 24 hours, so a repeat is still
-  refused.
+  previews that were executed are kept for 24 hours (or the preview lifetime, if
+  that is longer), so a repeat is still refused.
 
 ### Added
 - `Config.limit_sources` (`"set"` or `"default"` per limit),

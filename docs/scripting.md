@@ -59,7 +59,8 @@ esac
 - Every preview is stored, passed or not. Check `all_checks_passed` in the
   preview output before executing; executing a failed preview exits 8 with the
   error code `PREVIEW_CHECKS_FAILED` and a message listing the failed checks
-  (`details.failed_checks` in the JSON error). A preview executed on another
+  (the JSON error carries only the code and the message; SDK users also get
+  them as `exc.details["failed_checks"]`). A preview executed on another
   account than it was created on exits 8 with `PREVIEW_ACCOUNT_MISMATCH`.
 - `trade preview-*` output has `suggested_size` (the nearest valid size when
   only the broker increment failed, else `null`) and `normalized_request`

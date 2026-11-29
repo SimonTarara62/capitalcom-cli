@@ -53,6 +53,9 @@ succeeds and shows the check as failed, and executing that preview exits 8
 00:00 UTC. Unset, the limit is 20 on live and 200 on demo; `capctl doctor`
 shows the value in effect, how many orders are used, and whether you set the
 limit. Raising it on a live account raises your real-money exposure.
+The count is kept per state file, not per environment, so demo orders also count
+against the live limit (stricter, never looser); use a separate
+`CAPCTL_STATE_FILE` per environment to keep them apart.
 
 ### Failed preview check: "Size X exceeds the limit of L set by CAP_MAX_POSITION_SIZE"
 A preview check (executing the preview exits 8, `PREVIEW_CHECKS_FAILED`). The size is above your size ceiling (`CAP_MAX_WORKING_ORDER_SIZE` for working
@@ -78,12 +81,22 @@ placed while a market is closed.
 
 ### Exit 8: "Preview ... did not pass its checks and cannot be executed: ..."
 Error code `PREVIEW_CHECKS_FAILED`. The preview was stored but one or more
-checks failed; the message lists each failed check and why (`details.failed_checks`
-in the JSON error). Fix the cause and run a new `trade preview-*`.
+checks failed; the message lists each failed check and why (SDK users also get
+them as `exc.details["failed_checks"]`). Fix the cause and run a new `trade preview-*`.
 
 ### Exit 8: "Preview ... was created on account A, but the active account is B"
 Error code `PREVIEW_ACCOUNT_MISMATCH`. Switch back to account A, or create a new
 preview on the account you are using.
+
+### Exit 2: "Preview ... is a working-order preview. Execute it as a working order."
+Error code `INVALID_REQUEST`. The preview was made with `trade preview-order`;
+run `trade execute-order` with it. Nothing was sent and the preview is still
+unused.
+
+### Exit 2: "Preview ... is a position preview. Execute it as a position."
+Error code `INVALID_REQUEST`. The preview was made with `trade preview-position`;
+run `trade execute-position` with it. Nothing was sent and the preview is still
+unused.
 
 ### Exit 2: "last_period must be at most 86400 seconds"
 `--last` / `last_period` is limited to 24 hours. For older history use
@@ -145,7 +158,7 @@ Trade previews, the daily order counter, and (by default) the cached
 short-lived session token persist in `~/.config/capital-cli/state.json`
 (mode `0600`, override with `CAPCTL_STATE_FILE`) so they survive between
 commands. Expired previews are removed whenever a preview is saved, and executed
-ones after 24 hours. Deleting the file is safe (you'll just lose unexecuted previews
+ones after 24 hours (or the preview lifetime, if that is longer). Deleting the file is safe (you'll just lose unexecuted previews
 and have to log in again). Your API key/password are never written there.
 
 ## Still stuck?

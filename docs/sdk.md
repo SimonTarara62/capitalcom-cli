@@ -91,6 +91,16 @@ re-login (and, with `CAP_PERSIST_SESSION=true`, across processes) until
 `logout()`. Precedence: an explicit argument, then `CAP_DEFAULT_ACCOUNT_ID`, then
 the remembered selection. A switch that fails is not remembered.
 
+Only an explicit choice is remembered. The account named by
+`CAP_DEFAULT_ACCOUNT_ID` (the CLI's global `--account` option sets it for one
+invocation) is switched to, but `selected_account_id` stays what it was, in
+memory and in the state file; a later process without it goes back to the
+remembered selection, or to the broker's default account. `capctl session
+login --account ID` and `capctl session switch ID` are explicit choices.
+Switching to the account that is already active is not an error: the broker
+refuses it with `error.not-different.accountId`, and the switch returns `{}`
+and counts as done.
+
 ## Preview → execute (places a real demo order)
 
 Trade execution goes through the same two-phase flow and the same safety gates
@@ -155,8 +165,12 @@ Executing a preview that did not pass raises `PreviewError` with code
 `PREVIEW_CHECKS_FAILED`; its message lists the failed checks and
 `details["failed_checks"]` holds them as `{"check", "message"}` dicts.
 Executing on another account than the preview's raises `PreviewError` with code
-`PREVIEW_ACCOUNT_MISMATCH`. Expired previews are pruned from the state file
-whenever a preview is saved; executed ones are kept for 24 hours.
+`PREVIEW_ACCOUNT_MISMATCH`. The check uses the account this process believes is
+active: a process that shares a cached session with another process that
+switches account cannot see that switch, so re-check the account (for example
+with `app.session.details()`) before executing. Expired previews are pruned from
+the state file whenever a preview is saved; executed ones are kept for 24 hours
+(or the preview lifetime, if that is longer).
 
 Working orders follow the same shape with `PreviewWorkingOrderRequest` →
 `app.trading.preview_working_order(...)` → `app.trading.execute_working_order(preview_id, confirm=True)`.
@@ -183,10 +197,15 @@ value for it). The request that was sent is returned as `amend_request`.
 
 - A position or order that cannot be read raises `CapitalCLIError` with code
   `NOT_FOUND`; an amend with nothing to change raises `INVALID_REQUEST`.
-- A trailing stop that is not being changed is carried over as `trailingStop`
-  plus a `stopDistance` measured from the current closing-side price. This
-  follows the API's documented request shape but could not be exercised on the
-  demo account when 0.8.0 was released.
+- A trailing stop that is not being changed is re-sent as `trailingStop` plus a
+  `stopDistance` equal to its *current* distance from the closing-side price,
+  which can be tighter than the trail originally configured. When the current
+  price is not available, and always on working orders, it becomes a fixed stop
+  at its current level. This path follows the API's documented request shape
+  but is not yet verified against the broker.
+- A good-till-date working order whose expiry the broker did not report in UTC
+  is refused with `UPSTREAM_ERROR` before anything is sent, unless `body` gives
+  `goodTillDate`.
 
 In long-lived async hosts, note that state-file updates are synchronous and take a
 short lock: under contention from another process a call can block briefly (up
@@ -276,7 +295,11 @@ you set. On the config, `app.config.limit_sources` and `app.config.effective_lim
 `ENV_LIMIT_DEFAULTS` in `capital_cli.core.config` list the limits and their
 defaults, and `app.config.model_dump()` carries a `limit_sources` key so a dump
 can be validated again for another environment without taking demo defaults to
-live. Raising a limit on a live account raises your real-money exposure.
+live. To copy a config or move it to another environment, use
+`app.config.model_copy(update={...})`, or `model_dump()` followed by
+`model_validate()`; a config rebuilt from raw attribute values (or built with
+`model_construct`) treats every limit as explicitly set. Raising a limit on a
+live account raises your real-money exposure.
 
 The snapshot is read-only; it reflects the config, not live counters. The
 authoritative checks still run inside the engine on every preview/execute, so a
