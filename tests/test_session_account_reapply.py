@@ -264,3 +264,33 @@ async def test_persistence_off_keeps_selection_in_memory_only(monkeypatch, tmp_p
     await sm.login(force=True)
     assert sm.client.puts == [{"accountId": "B"}]
     assert not (tmp_path / "state.json").exists()
+
+
+@pytest.mark.parametrize("earlier", [None, "B"])
+async def test_failed_explicit_login_leaves_selection_unchanged(env, earlier):
+    sm = _sm()
+    await sm.login()
+    if earlier:
+        await sm.switch_account(earlier)
+    sm.client.broker_account = "A"
+    sm.client.fail_put = True
+    with pytest.raises(RuntimeError):
+        await sm.login(force=True, account_id="bad")
+    assert sm.selected_account_id == earlier
+    sm.client.fail_put = False
+    sm.client.puts.clear()
+    await sm.login(force=True)
+    assert sm.client.puts == ([{"accountId": earlier}] if earlier else [])
+
+
+async def test_non_string_selection_in_record_is_ignored(env):
+    from capital_cli.core.state import get_state_store
+
+    now = datetime.now(timezone.utc).isoformat()
+    get_state_store().save_session(
+        env="demo", cst="C", x_security_token="X", last_used_at=now,
+        account_id="A", selected_account_id=["B"],  # type: ignore[arg-type]
+    )
+    sm = session_mod.SessionManager()
+    assert sm.tokens is not None
+    assert sm.selected_account_id is None

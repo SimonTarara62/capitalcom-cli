@@ -145,10 +145,11 @@ class SessionManager:
                 target_account = (
                     account_id or self.config.cap_default_account_id or self.selected_account_id
                 )
-                if account_id:
-                    self.selected_account_id = account_id
                 if target_account and target_account != self.account_id:
-                    await self.switch_account(target_account)
+                    await self.switch_account(target_account)  # records the selection
+                if account_id and self.account_id == account_id:
+                    # Explicit choice counts only once the broker is on it.
+                    self.selected_account_id = account_id
 
                 self._persist_session()
                 return response_data
