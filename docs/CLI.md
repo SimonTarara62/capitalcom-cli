@@ -11,10 +11,10 @@ $ capctl [OPTIONS] COMMAND [ARGS]...
 **Options**:
 
 * `--json`: Emit raw JSON instead of tables.
-* `--env-file PATH`: Path to a .env credentials file.
+* `--env-file <path>`: Path to a .env credentials file.
 * `--demo`: Force the demo environment.
 * `--live`: Force the live environment.
-* `-a, --account TEXT`: Account ID to use for this invocation.
+* `-a, --account <str>`: Account ID to use for this invocation.
 * `-v, --verbose`: Enable debug logging.
 * `--no-color`: Disable colored output (also honors NO_COLOR).
 * `--plain`: Tab-delimited rows for piping (no boxes/colors).
@@ -105,7 +105,7 @@ $ capctl session login [OPTIONS]
 **Options**:
 
 * `--force`: Re-login even if a session is valid.
-* `-a, --account TEXT`: Account ID to switch to after login.
+* `-a, --account <str>`: Account ID to switch to after login.
 * `--help`: Show this message and exit.
 
 ### `capctl session ping`
@@ -143,12 +143,12 @@ Switch the active account.
 **Usage**:
 
 ```console
-$ capctl session switch [OPTIONS] ACCOUNT_ID
+$ capctl session switch [OPTIONS] {account_id}
 ```
 
 **Arguments**:
 
-* `ACCOUNT_ID`: Target account ID.  [required]
+* `account_id <str>`: Target account ID.  [required]
 
 **Options**:
 
@@ -226,17 +226,17 @@ Search markets by term or EPICs.
 **Usage**:
 
 ```console
-$ capctl market search [OPTIONS] [TERM]
+$ capctl market search [OPTIONS] [term]
 ```
 
 **Arguments**:
 
-* `[TERM]`: Search term, e.g. &#x27;Bitcoin&#x27;.
+* `term <str>`: Search term, e.g. &#x27;Bitcoin&#x27;.
 
 **Options**:
 
-* `--epics TEXT`: Comma-separated EPICs to filter.
-* `--limit INTEGER`: Max results.  [default: 50]
+* `--epics <str>`: Comma-separated EPICs to filter.
+* `--limit <int>`: Max results.  [default: 50]
 * `--help`: Show this message and exit.
 
 ### `capctl market get`
@@ -246,12 +246,12 @@ Get full market details and dealing rules.
 **Usage**:
 
 ```console
-$ capctl market get [OPTIONS] EPIC
+$ capctl market get [OPTIONS] {epic}
 ```
 
 **Arguments**:
 
-* `EPIC`: Market EPIC.  [required]
+* `epic <str>`: Market EPIC.  [required]
 
 **Options**:
 
@@ -278,16 +278,16 @@ Get child nodes/markets under a navigation node.
 **Usage**:
 
 ```console
-$ capctl market nav-node [OPTIONS] NODE_ID
+$ capctl market nav-node [OPTIONS] {node_id}
 ```
 
 **Arguments**:
 
-* `NODE_ID`: Navigation node ID.  [required]
+* `node_id <str>`: Navigation node ID.  [required]
 
 **Options**:
 
-* `--limit INTEGER`: Max child nodes/markets (&lt;=500).
+* `--limit <int>`: Max child nodes/markets (&lt;=500).
 * `--help`: Show this message and exit.
 
 ### `capctl market prices`
@@ -297,19 +297,19 @@ Get historical OHLC prices.
 **Usage**:
 
 ```console
-$ capctl market prices [OPTIONS] EPIC
+$ capctl market prices [OPTIONS] {epic}
 ```
 
 **Arguments**:
 
-* `EPIC`: Market EPIC.  [required]
+* `epic <str>`: Market EPIC.  [required]
 
 **Options**:
 
-* `--resolution TEXT`: MINUTE, MINUTE_5, MINUTE_15, MINUTE_30, HOUR, HOUR_4, DAY, WEEK.  [default: MINUTE_15]
-* `--max INTEGER`: Max candles (&lt;=1000).  [default: 200]
-* `--from TEXT`: Start date ISO 8601.
-* `--to TEXT`: End date ISO 8601.
+* `--resolution <str>`: MINUTE, MINUTE_5, MINUTE_15, MINUTE_30, HOUR, HOUR_4, DAY, WEEK.  [default: MINUTE_15]
+* `--max <int>`: Max candles (&lt;=1000).  [default: 200]
+* `--from <str>`: Start date ISO 8601.
+* `--to <str>`: End date ISO 8601.
 * `--help`: Show this message and exit.
 
 ### `capctl market sentiment`
@@ -319,12 +319,12 @@ Get client sentiment (long vs short %) for one or several markets.
 **Usage**:
 
 ```console
-$ capctl market sentiment [OPTIONS] MARKET_IDS
+$ capctl market sentiment [OPTIONS] {market_ids}
 ```
 
 **Arguments**:
 
-* `MARKET_IDS`: Market ID, or comma-separated IDs for a batch (e.g. &#x27;GOLD,SILVER&#x27;).  [required]
+* `market_ids <str>`: Market ID, or comma-separated IDs for a batch (e.g. &#x27;GOLD,SILVER&#x27;).  [required]
 
 **Options**:
 
@@ -394,7 +394,7 @@ $ capctl account prefs-set [OPTIONS]
 **Options**:
 
 * `--hedging / --no-hedging`: Enable/disable hedging mode.
-* `--leverage TEXT`: Per asset class, e.g. --leverage CRYPTOCURRENCIES=2 (repeatable). Asset classes: SHARES, CURRENCIES, INDICES, CRYPTOCURRENCIES, COMMODITIES.
+* `--leverage <list[str]>`: Per asset class, e.g. --leverage CRYPTOCURRENCIES=2 (repeatable). Asset classes: SHARES, CURRENCIES, INDICES, CRYPTOCURRENCIES, COMMODITIES.
 * `-y, --yes`: Confirm this risk-gated change.
 * `--help`: Show this message and exit.
 
@@ -410,11 +410,11 @@ $ capctl account history-activity [OPTIONS]
 
 **Options**:
 
-* `--last INTEGER`: Last N seconds (max 86400).  [default: 600]
-* `--from TEXT`: Start ISO 8601.
-* `--to TEXT`: End ISO 8601.
+* `--last <int>`: Last N seconds (max 86400).  [default: 600]
+* `--from <str>`: Start ISO 8601.
+* `--to <str>`: End ISO 8601.
 * `--detailed`: Include full activity details.
-* `--deal-id TEXT`: Filter to a single deal ID.
+* `--deal-id <str>`: Filter to a single deal ID.
 * `--help`: Show this message and exit.
 
 ### `capctl account history-transactions`
@@ -429,10 +429,10 @@ $ capctl account history-transactions [OPTIONS]
 
 **Options**:
 
-* `--last INTEGER`: Last N seconds.  [default: 600]
-* `--type TEXT`: Transaction type filter.
-* `--from TEXT`: Start ISO 8601.
-* `--to TEXT`: End ISO 8601.
+* `--last <int>`: Last N seconds.  [default: 600]
+* `--type <str>`: Transaction type filter.
+* `--from <str>`: Start ISO 8601.
+* `--to <str>`: End ISO 8601.
 * `--help`: Show this message and exit.
 
 ### `capctl account topup`
@@ -442,12 +442,12 @@ Top up the demo account balance (demo environment only).
 **Usage**:
 
 ```console
-$ capctl account topup [OPTIONS] AMOUNT
+$ capctl account topup [OPTIONS] {amount}
 ```
 
 **Arguments**:
 
-* `AMOUNT`: Amount to add to the demo balance.  [required]
+* `amount <float>`: Amount to add to the demo balance.  [required]
 
 **Options**:
 
@@ -495,7 +495,7 @@ $ capctl trade positions [OPTIONS]
 
 **Options**:
 
-* `-n, --limit INTEGER RANGE`: Show at most N positions.  [x&gt;=1]
+* `-n, --limit <int range>`: Show at most N positions.  [x&gt;=1]
 * `--help`: Show this message and exit.
 
 Examples:
@@ -509,12 +509,12 @@ Get a single position by deal ID.
 **Usage**:
 
 ```console
-$ capctl trade position [OPTIONS] DEAL_ID
+$ capctl trade position [OPTIONS] {deal_id}
 ```
 
 **Arguments**:
 
-* `DEAL_ID`: Position deal ID.  [required]
+* `deal_id <str>`: Position deal ID.  [required]
 
 **Options**:
 
@@ -532,7 +532,7 @@ $ capctl trade orders [OPTIONS]
 
 **Options**:
 
-* `-n, --limit INTEGER RANGE`: Show at most N orders.  [x&gt;=1]
+* `-n, --limit <int range>`: Show at most N orders.  [x&gt;=1]
 * `--help`: Show this message and exit.
 
 ### `capctl trade confirm`
@@ -542,17 +542,17 @@ Get (or wait for) a deal confirmation.
 **Usage**:
 
 ```console
-$ capctl trade confirm [OPTIONS] DEAL_REFERENCE
+$ capctl trade confirm [OPTIONS] {deal_reference}
 ```
 
 **Arguments**:
 
-* `DEAL_REFERENCE`: Deal reference (e.g. o_...).  [required]
+* `deal_reference <str>`: Deal reference (e.g. o_...).  [required]
 
 **Options**:
 
 * `--wait`: Poll until ACCEPTED/REJECTED.
-* `--timeout FLOAT`: Polling timeout in seconds.  [default: 15.0]
+* `--timeout <float>`: Polling timeout in seconds.  [default: 15.0]
 * `--help`: Show this message and exit.
 
 ### `capctl trade preview-position`
@@ -562,21 +562,21 @@ Validate a position against risk policy and return a preview_id (no trade).
 **Usage**:
 
 ```console
-$ capctl trade preview-position [OPTIONS] EPIC DIRECTION SIZE
+$ capctl trade preview-position [OPTIONS] {epic} {direction} {size}
 ```
 
 **Arguments**:
 
-* `EPIC`: Market EPIC.  [required]
-* `DIRECTION`: BUY or SELL.  [required]
-* `SIZE`: Position size.  [required]
+* `epic <str>`: Market EPIC.  [required]
+* `direction <str>`: BUY or SELL.  [required]
+* `size <float>`: Position size.  [required]
 
 **Options**:
 
-* `--stop-level FLOAT`
-* `--stop-distance FLOAT`
-* `--profit-level FLOAT`
-* `--profit-distance FLOAT`
+* `--stop-level <float>`
+* `--stop-distance <float>`
+* `--profit-level <float>`
+* `--profit-distance <float>`
 * `--guaranteed-stop`
 * `--trailing-stop`
 * `--auto-normalize-size`: Round size to the broker increment instead of failing.
@@ -595,22 +595,22 @@ Validate a working order and return a preview_id (no order created).
 **Usage**:
 
 ```console
-$ capctl trade preview-order [OPTIONS] EPIC DIRECTION ORDER_TYPE LEVEL SIZE
+$ capctl trade preview-order [OPTIONS] {epic} {direction} {order_type} {level} {size}
 ```
 
 **Arguments**:
 
-* `EPIC`: Market EPIC.  [required]
-* `DIRECTION`: BUY or SELL.  [required]
-* `ORDER_TYPE`: LIMIT or STOP.  [required]
-* `LEVEL`: Trigger level.  [required]
-* `SIZE`: Order size.  [required]
+* `epic <str>`: Market EPIC.  [required]
+* `direction <str>`: BUY or SELL.  [required]
+* `order_type <str>`: LIMIT or STOP.  [required]
+* `level <float>`: Trigger level.  [required]
+* `size <float>`: Order size.  [required]
 
 **Options**:
 
-* `--stop-level FLOAT`
-* `--profit-level FLOAT`
-* `--good-till TEXT`: Expiry ISO 8601.
+* `--stop-level <float>`
+* `--profit-level <float>`
+* `--good-till <str>`: Expiry ISO 8601.
 * `--auto-normalize-size`: Round size to the broker increment instead of failing.
 * `--help`: Show this message and exit.
 
@@ -627,18 +627,18 @@ Execute a previewed position (SIDE EFFECT).
 **Usage**:
 
 ```console
-$ capctl trade execute-position [OPTIONS] PREVIEW_ID
+$ capctl trade execute-position [OPTIONS] {preview_id}
 ```
 
 **Arguments**:
 
-* `PREVIEW_ID`: Preview ID from preview-position.  [required]
+* `preview_id <str>`: Preview ID from preview-position.  [required]
 
 **Options**:
 
 * `-y, --yes`: Confirm execution (creates a real trade).
 * `--wait / --no-wait`: Wait for broker confirmation.  [default: wait]
-* `--timeout FLOAT`: [default: 15.0]
+* `--timeout <float>`: [default: 15.0]
 * `--help`: Show this message and exit.
 
 Examples:
@@ -653,18 +653,18 @@ Execute a previewed working order (SIDE EFFECT).
 **Usage**:
 
 ```console
-$ capctl trade execute-order [OPTIONS] PREVIEW_ID
+$ capctl trade execute-order [OPTIONS] {preview_id}
 ```
 
 **Arguments**:
 
-* `PREVIEW_ID`: Preview ID from preview-order.  [required]
+* `preview_id <str>`: Preview ID from preview-order.  [required]
 
 **Options**:
 
 * `-y, --yes`: Confirm execution (creates a real order).
 * `--wait / --no-wait`: Wait for broker confirmation.  [default: wait]
-* `--timeout FLOAT`: [default: 15.0]
+* `--timeout <float>`: [default: 15.0]
 * `--help`: Show this message and exit.
 
 Examples:
@@ -678,18 +678,18 @@ Close an open position (SIDE EFFECT).
 **Usage**:
 
 ```console
-$ capctl trade close [OPTIONS] DEAL_ID
+$ capctl trade close [OPTIONS] {deal_id}
 ```
 
 **Arguments**:
 
-* `DEAL_ID`: Position deal ID to close.  [required]
+* `deal_id <str>`: Position deal ID to close.  [required]
 
 **Options**:
 
 * `-y, --yes`: Confirm closing the position.
 * `--wait / --no-wait`: Wait for broker confirmation.  [default: wait]
-* `--timeout FLOAT`: [default: 15.0]
+* `--timeout <float>`: [default: 15.0]
 * `--help`: Show this message and exit.
 
 Examples:
@@ -703,18 +703,18 @@ Cancel a working order (SIDE EFFECT).
 **Usage**:
 
 ```console
-$ capctl trade cancel [OPTIONS] DEAL_ID
+$ capctl trade cancel [OPTIONS] {deal_id}
 ```
 
 **Arguments**:
 
-* `DEAL_ID`: Working order deal ID to cancel.  [required]
+* `deal_id <str>`: Working order deal ID to cancel.  [required]
 
 **Options**:
 
 * `-y, --yes`: Confirm cancelling the order.
 * `--wait / --no-wait`: Wait for broker confirmation.  [default: wait]
-* `--timeout FLOAT`: [default: 15.0]
+* `--timeout <float>`: [default: 15.0]
 * `--help`: Show this message and exit.
 
 ### `capctl trade amend-position`
@@ -724,24 +724,24 @@ Amend the stop-loss / take-profit on an open position (SIDE EFFECT).
 **Usage**:
 
 ```console
-$ capctl trade amend-position [OPTIONS] DEAL_ID
+$ capctl trade amend-position [OPTIONS] {deal_id}
 ```
 
 **Arguments**:
 
-* `DEAL_ID`: Deal ID of the open position to amend.  [required]
+* `deal_id <str>`: Deal ID of the open position to amend.  [required]
 
 **Options**:
 
-* `--stop-level FLOAT`
-* `--stop-distance FLOAT`
-* `--profit-level FLOAT`
-* `--profit-distance FLOAT`
+* `--stop-level <float>`
+* `--stop-distance <float>`
+* `--profit-level <float>`
+* `--profit-distance <float>`
 * `--guaranteed-stop / --no-guaranteed-stop`: Toggle guaranteed stop.
 * `--trailing-stop / --no-trailing-stop`: Toggle trailing stop.
 * `-y, --yes`: Confirm the amendment.
 * `--wait / --no-wait`: Wait for broker confirmation.  [default: wait]
-* `--timeout FLOAT`: [default: 15.0]
+* `--timeout <float>`: [default: 15.0]
 * `--help`: Show this message and exit.
 
 ### `capctl trade amend-order`
@@ -751,24 +751,24 @@ Amend a working order&#x27;s level, expiry, or stops/limits (SIDE EFFECT).
 **Usage**:
 
 ```console
-$ capctl trade amend-order [OPTIONS] DEAL_ID
+$ capctl trade amend-order [OPTIONS] {deal_id}
 ```
 
 **Arguments**:
 
-* `DEAL_ID`: Deal ID of the working order to amend.  [required]
+* `deal_id <str>`: Deal ID of the working order to amend.  [required]
 
 **Options**:
 
-* `--level FLOAT`: New trigger level.
-* `--good-till TEXT`: New expiry ISO 8601.
-* `--stop-level FLOAT`
-* `--stop-distance FLOAT`
-* `--profit-level FLOAT`
-* `--profit-distance FLOAT`
+* `--level <float>`: New trigger level.
+* `--good-till <str>`: New expiry ISO 8601.
+* `--stop-level <float>`
+* `--stop-distance <float>`
+* `--profit-level <float>`
+* `--profit-distance <float>`
 * `-y, --yes`: Confirm the amendment.
 * `--wait / --no-wait`: Wait for broker confirmation.  [default: wait]
-* `--timeout FLOAT`: [default: 15.0]
+* `--timeout <float>`: [default: 15.0]
 * `--help`: Show this message and exit.
 
 ## `capctl watchlist`
@@ -815,12 +815,12 @@ Get a watchlist and its markets.
 **Usage**:
 
 ```console
-$ capctl watchlist get [OPTIONS] WATCHLIST_ID
+$ capctl watchlist get [OPTIONS] {watchlist_id}
 ```
 
 **Arguments**:
 
-* `WATCHLIST_ID`: Watchlist ID.  [required]
+* `watchlist_id <str>`: Watchlist ID.  [required]
 
 **Options**:
 
@@ -833,12 +833,12 @@ Create a new watchlist.
 **Usage**:
 
 ```console
-$ capctl watchlist create [OPTIONS] NAME
+$ capctl watchlist create [OPTIONS] {name}
 ```
 
 **Arguments**:
 
-* `NAME`: Watchlist name.  [required]
+* `name <str>`: Watchlist name.  [required]
 
 **Options**:
 
@@ -852,13 +852,13 @@ Add a market to a watchlist.
 **Usage**:
 
 ```console
-$ capctl watchlist add [OPTIONS] WATCHLIST_ID EPIC
+$ capctl watchlist add [OPTIONS] {watchlist_id} {epic}
 ```
 
 **Arguments**:
 
-* `WATCHLIST_ID`: Watchlist ID.  [required]
-* `EPIC`: Market EPIC to add.  [required]
+* `watchlist_id <str>`: Watchlist ID.  [required]
+* `epic <str>`: Market EPIC to add.  [required]
 
 **Options**:
 
@@ -872,13 +872,13 @@ Remove a market from a watchlist.
 **Usage**:
 
 ```console
-$ capctl watchlist remove [OPTIONS] WATCHLIST_ID EPIC
+$ capctl watchlist remove [OPTIONS] {watchlist_id} {epic}
 ```
 
 **Arguments**:
 
-* `WATCHLIST_ID`: Watchlist ID.  [required]
-* `EPIC`: Market EPIC to remove.  [required]
+* `watchlist_id <str>`: Watchlist ID.  [required]
+* `epic <str>`: Market EPIC to remove.  [required]
 
 **Options**:
 
@@ -892,12 +892,12 @@ Delete a watchlist.
 **Usage**:
 
 ```console
-$ capctl watchlist delete [OPTIONS] WATCHLIST_ID
+$ capctl watchlist delete [OPTIONS] {watchlist_id}
 ```
 
 **Arguments**:
 
-* `WATCHLIST_ID`: Watchlist ID.  [required]
+* `watchlist_id <str>`: Watchlist ID.  [required]
 
 **Options**:
 
@@ -935,17 +935,17 @@ arrives (flushed per line), suitable for an agent/script watch-loop.
 **Usage**:
 
 ```console
-$ capctl stream prices [OPTIONS] EPICS
+$ capctl stream prices [OPTIONS] {epics}
 ```
 
 **Arguments**:
 
-* `EPICS`: Comma-separated EPICs (max 40).  [required]
+* `epics <str>`: Comma-separated EPICs (max 40).  [required]
 
 **Options**:
 
-* `--duration FLOAT`: Stream duration in seconds.  [default: 300.0]
-* `--interval FLOAT`: Min seconds between recorded updates.  [default: 1.0]
+* `--duration <float>`: Stream duration in seconds.  [default: 300.0]
+* `--interval <float>`: Min seconds between recorded updates.  [default: 1.0]
 * `--help`: Show this message and exit.
 
 ### `capctl stream alerts`
@@ -955,18 +955,18 @@ Trigger an alert when a market crosses a price level.
 **Usage**:
 
 ```console
-$ capctl stream alerts [OPTIONS] EPIC LEVEL
+$ capctl stream alerts [OPTIONS] {epic} {level}
 ```
 
 **Arguments**:
 
-* `EPIC`: Market EPIC to watch.  [required]
-* `LEVEL`: Trigger price level.  [required]
+* `epic <str>`: Market EPIC to watch.  [required]
+* `level <float>`: Trigger price level.  [required]
 
 **Options**:
 
-* `--direction TEXT`: ABOVE or BELOW.  [default: ABOVE]
-* `--duration FLOAT`: Max monitoring seconds.  [default: 300.0]
+* `--direction <str>`: ABOVE or BELOW.  [default: ABOVE]
+* `--duration <float>`: Max monitoring seconds.  [default: 300.0]
 * `--auto-close / --keep-open`: Stop after first trigger.  [default: auto-close]
 * `--help`: Show this message and exit.
 
@@ -985,8 +985,8 @@ $ capctl stream portfolio [OPTIONS]
 
 **Options**:
 
-* `--duration FLOAT`: Stream duration in seconds.  [default: 300.0]
-* `--interval FLOAT`: Recording interval in seconds.  [default: 5.0]
+* `--duration <float>`: Stream duration in seconds.  [default: 300.0]
+* `--interval <float>`: Recording interval in seconds.  [default: 5.0]
 * `--help`: Show this message and exit.
 
 ### `capctl stream candles`
@@ -999,17 +999,17 @@ arrives (flushed per line).
 **Usage**:
 
 ```console
-$ capctl stream candles [OPTIONS] EPICS
+$ capctl stream candles [OPTIONS] {epics}
 ```
 
 **Arguments**:
 
-* `EPICS`: Comma-separated EPICs (max 40).  [required]
+* `epics <str>`: Comma-separated EPICs (max 40).  [required]
 
 **Options**:
 
-* `--resolution TEXT`: MINUTE, MINUTE_5, MINUTE_15, MINUTE_30, HOUR, HOUR_4, DAY, WEEK.  [default: MINUTE]
-* `--type TEXT`: classic or heikin-ashi.  [default: classic]
-* `--duration FLOAT`: Stream duration in seconds.  [default: 300.0]
-* `--interval FLOAT`: Min seconds between recorded bars (0 = every update).  [default: 0.0]
+* `--resolution <str>`: MINUTE, MINUTE_5, MINUTE_15, MINUTE_30, HOUR, HOUR_4, DAY, WEEK.  [default: MINUTE]
+* `--type <str>`: classic or heikin-ashi.  [default: classic]
+* `--duration <float>`: Stream duration in seconds.  [default: 300.0]
+* `--interval <float>`: Min seconds between recorded bars (0 = every update).  [default: 0.0]
 * `--help`: Show this message and exit.
