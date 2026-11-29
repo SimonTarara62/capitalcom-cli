@@ -12,15 +12,83 @@ on:
 jobs:
   bump:
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      PACKAGE: capitalcom-cli
+      TAP: SimonTarara62/homebrew-tap
+      FORMULA: capctl
     steps:
-      - name: Bump capctl in the tap
-        uses: dawidd6/action-homebrew-bump-formula@v11
-        with:
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          tap: SimonTarara62/homebrew-tap
-          formula: capctl
-          tag: ${{ inputs.tag || github.ref_name }}
-          # The tap belongs to the same account, so it cannot be forked: push the
-          # bump branch to the tap itself.
-          no_fork: true
-          force: false
+      # A PyPI file URL contains a per-file hash path, so it cannot be derived
+      # from the previous release's URL: ask PyPI for the real sdist URL and
+      # its sha256. The Release workflow publishes from the same tag push, so
+      # wait until the version is there (up to ~20 minutes).
+      - name: Resolve the sdist on PyPI
+        id: sdist
+        run: |
+          version="${TAG#refs/tags/}"
+          version="${version#v}"
+          if ! [[ "$version" =~ ^[0-9]+(\.[0-9A-Za-z]+)*$ ]]; then
+            echo "::error::'${TAG}' is not a release tag"
+            exit 1
+          fi
+          for attempt in $(seq 1 40); do
+            if json=$(curl -fsS "https://pypi.org/pypi/${PACKAGE}/${version}/json"); then
+              url=$(jq -r '[.urls[] | select(.packagetype == "sdist")][0].url // empty' <<<"$json")
+              sha=$(jq -r '[.urls[] | select(.packagetype == "sdist")][0].digests.sha256 // empty' <<<"$json")
+              if [ -n "$url" ] && [ -n "$sha" ]; then
+                {
+                  echo "version=${version}"
+                  echo "url=${url}"
+                  echo "sha256=${sha}"
+                } >>"$GITHUB_OUTPUT"
+                echo "Found ${url}"
+                exit 0
+              fi
+            fi
+            echo "PyPI does not have ${PACKAGE} ${version} yet (attempt ${attempt}/40)"
+            sleep 30
+          done
+          echo "::error::${PACKAGE} ${version} did not appear on PyPI"
+          exit 1
+
+      # The tap belongs to the same account, so it cannot be forked: push the
+      # bump branch to the tap itself and open the pull request there.
+      - name: Open the bump pull request in the tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ steps.sdist.outputs.version }}
+          URL: ${{ steps.sdist.outputs.url }}
+          SHA256: ${{ steps.sdist.outputs.sha256 }}
+        run: |
+          gh auth setup-git
+          gh repo clone "$TAP" tap
+          cd tap
+          # The formula's own url/sha256 are the first ones in the file (the
+          # resource blocks come after them).
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          path = pathlib.Path("Formula") / f"{os.environ['FORMULA']}.rb"
+          text = path.read_text()
+          text, n_url = re.subn(r'^(  url ")[^"]+(")', rf'\g<1>{os.environ["URL"]}\g<2>', text, count=1, flags=re.M)
+          text, n_sha = re.subn(r'^(  sha256 ")[0-9a-f]+(")', rf'\g<1>{os.environ["SHA256"]}\g<2>', text, count=1, flags=re.M)
+          if n_url != 1 or n_sha != 1:
+              raise SystemExit(f"could not find the formula url/sha256 in {path}")
+          path.write_text(text)
+          PY
+          if git diff --quiet; then
+            echo "The formula is already at ${VERSION}; nothing to do."
+            exit 0
+          fi
+          branch="bump-${FORMULA}-${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git commit -am "${FORMULA} ${VERSION}"
+          git push --force origin "$branch"
+          if [ -n "$(gh pr list --repo "$TAP" --head "$branch" --state open --json number --jq '.[].number')" ]; then
+            echo "A pull request for ${branch} is already open; the branch was updated."
+            exit 0
+          fi
+          gh pr create --repo "$TAP" --head "$branch" --title "${FORMULA} ${VERSION}" \
+            --body "Bumps \`${FORMULA}\` to ${VERSION} (sdist and sha256 taken from PyPI). The Python resource blocks are not changed: if the release changed its dependencies, run \`brew update-python-resources ${FORMULA}\` before merging."
