@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from capital_cli.core.config import LIMIT_FIELDS, Config, get_config
+from capital_cli.core.config import Config, get_config
 
 
 class CapitalComConfig(Config):
@@ -15,7 +15,6 @@ class CapitalComConfig(Config):
     @classmethod
     def from_env(cls) -> CapitalComConfig:
         base = get_config()
-        # Leave out limits that were not set explicitly, so they keep following
-        # the environment default (and their "default" source) in the copy.
-        unset = {name for name in LIMIT_FIELDS if name not in base.model_fields_set}
-        return cls.model_validate(base.model_dump(exclude=unset))
+        # The dump carries limit_sources, so unset limits keep following the
+        # environment default in the copy.
+        return cls.model_validate(base.model_dump())

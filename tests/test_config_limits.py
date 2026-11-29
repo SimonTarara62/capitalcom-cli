@@ -1,5 +1,7 @@
 """Environment-aware risk-limit defaults and their value sources."""
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
@@ -223,3 +225,90 @@ def test_revalidated_dump_on_live_is_never_looser():
     data = {**demo_cfg.model_dump(exclude=set(LIMIT_FIELDS)), "cap_env": "live"}
     live = Config.model_validate(data)
     assert values(live) == LIVE
+
+
+@pytest.mark.parametrize("bad", ["LIVE", "Live", "garbage"])
+def test_non_enum_cap_env_assignment_gets_strict_limits(bad):
+    cfg = make(cap_env="demo")
+    cfg.cap_env = bad
+    assert values(cfg) == LIVE
+    keep = make(cap_env="demo", cap_max_position_size=5)
+    keep.cap_env = bad
+    assert keep.cap_max_position_size == 5.0
+    assert keep.cap_max_orders_per_day == 20
+
+
+@pytest.mark.parametrize("bad", ["LIVE", "Live", "garbage"])
+def test_non_enum_cap_env_via_model_copy_gets_strict_limits(bad):
+    cfg = make(cap_env="demo")
+    copied = cfg.model_copy(update={"cap_env": bad})
+    assert values(copied) == LIVE
+    assert values(cfg) == DEMO
+
+
+def test_round_trip_to_live_gives_live_table():
+    demo_cfg = make(cap_env="demo")
+    live = Config.model_validate({**demo_cfg.model_dump(), "cap_env": "live"})
+    assert values(live) == LIVE
+    assert all_default(live)
+
+
+def test_round_trip_keeps_explicit_limit_on_live():
+    demo_cfg = make(cap_env="demo", cap_max_position_size=5)
+    live = Config.model_validate({**demo_cfg.model_dump(), "cap_env": "live"})
+    assert live.cap_max_position_size == 5.0
+    assert live.limit_sources["cap_max_position_size"] == "set"
+    assert live.cap_max_orders_per_day == 20
+    assert live.limit_sources["cap_max_orders_per_day"] == "default"
+
+
+def test_same_env_round_trip_is_identical():
+    for kw in ({}, {"cap_max_open_positions": 2}):
+        cfg = make(**kw)
+        again = Config.model_validate(cfg.model_dump())
+        assert again.model_dump() == cfg.model_dump()
+        assert again.limit_sources == cfg.limit_sources
+
+
+def test_dump_keeps_numeric_values_and_adds_sources():
+    cfg = make()
+    d = cfg.model_dump()
+    for name in LIMIT_FIELDS:
+        assert d[name] == DEMO[name]
+    assert d["limit_sources"] == cfg.limit_sources
+    assert json.loads(cfg.model_dump_json())["limit_sources"] == cfg.limit_sources
+
+
+def test_limit_sources_env_var_is_not_read(monkeypatch):
+    monkeypatch.setenv("CAP_LIMIT_SOURCES", "x")
+    monkeypatch.setenv("LIMIT_SOURCES", "x")
+    cfg = make(cap_env="live")
+    assert values(cfg) == LIVE
+    assert all_default(cfg)
+
+
+def test_dump_include_exclude_still_work():
+    cfg = make()
+    assert "cap_api_key" not in cfg.model_dump(exclude={"cap_api_key"})
+    assert set(cfg.model_dump(include={"cap_env"})) <= {"cap_env", "limit_sources"}
+
+
+def test_edited_default_valued_limit_in_dump_is_kept():
+    d = make().model_dump()
+    d["cap_max_position_size"] = 7.0
+    cfg = Config.model_validate(d)
+    assert cfg.cap_max_position_size == 7.0
+    assert cfg.limit_sources["cap_max_position_size"] == "set"
+
+
+def test_malformed_limit_sources_is_ignored():
+    d = {**make().model_dump(), "limit_sources": "nonsense"}
+    cfg = Config.model_validate(d)
+    assert cfg.cap_max_position_size == 100000.0
+
+
+def test_model_copy_keeps_subclass_type():
+    cfg = CapitalComConfig(
+        _env_file=None, cap_api_key="k", cap_identifier="i", cap_api_password="p"
+    )
+    assert type(cfg.model_copy()) is CapitalComConfig

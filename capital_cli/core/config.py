@@ -8,8 +8,16 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing_extensions import Self
 
 from .errors import ConfigError, ConfigMissingError
 
@@ -54,6 +62,10 @@ ENV_LIMIT_DEFAULTS: dict[CapEnv, dict[str, float]] = {
         "cap_max_working_order_size": 100000.0,
     },
 }
+
+
+def _is_builtin_default(name: str, value: Any) -> bool:
+    return any(value == table[name] for table in ENV_LIMIT_DEFAULTS.values())
 
 
 def _resolve_env_file() -> str | None:
@@ -143,16 +155,36 @@ class Config(BaseSettings):
     @model_validator(mode="before")
     @classmethod
     def _drop_blank_limits(cls, data: Any) -> Any:
-        """A blank limit value (e.g. ``CAP_MAX_ORDERS_PER_DAY=``) means unset."""
-        if isinstance(data, dict):
-            blank = [
-                k
-                for k in LIMIT_FIELDS
-                if k in data and isinstance(data[k], str) and not data[k].strip()
-            ]
-            if blank:
-                data = {k: v for k, v in data.items() if k not in blank}
-        return data
+        """Normalise limit inputs before validation.
+
+        A blank limit value (e.g. ``CAP_MAX_ORDERS_PER_DAY=``) means unset. A
+        ``limit_sources`` entry (emitted by ``model_dump``) is consumed here:
+        limits recorded as ``"default"`` are removed so validation re-derives
+        them for the target environment instead of freezing them as explicit.
+        """
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        drop = {k for k in LIMIT_FIELDS if isinstance(data.get(k), str) and not data[k].strip()}
+        if "limit_sources" in data:
+            sources = data.pop("limit_sources")
+            if isinstance(sources, dict):
+                for k in LIMIT_FIELDS:
+                    # Only drop values that still equal a built-in default, so a
+                    # hand-edited number in the dump is kept (and counts as set).
+                    if (
+                        sources.get(k) == "default"
+                        and k in data
+                        and _is_builtin_default(k, data[k])
+                    ):
+                        drop.add(k)
+        return {k: v for k, v in data.items() if k not in drop}
+
+    @model_serializer(mode="wrap")
+    def _serialize_with_sources(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        out: dict[str, Any] = handler(self)
+        out["limit_sources"] = self.limit_sources
+        return out
 
     @field_validator("cap_preview_reuse", mode="before")
     @classmethod
@@ -184,7 +216,9 @@ class Config(BaseSettings):
         Writes straight into ``__dict__`` so ``model_fields_set`` keeps meaning
         "explicitly provided".
         """
-        defaults = ENV_LIMIT_DEFAULTS[self.cap_env]
+        # Same rule as base_url: only a genuine demo env gets demo defaults, so
+        # a stray/unvalidated cap_env value can never leave loose limits.
+        defaults = ENV_LIMIT_DEFAULTS[CapEnv.DEMO if self.cap_env == CapEnv.DEMO else CapEnv.LIVE]
         for name in LIMIT_FIELDS:
             if name not in self.model_fields_set:
                 self.__dict__[name] = defaults[name]
@@ -194,7 +228,7 @@ class Config(BaseSettings):
         if name == "cap_env":
             self._apply_env_limit_defaults()
 
-    def model_copy(self, *, update: Any = None, deep: bool = False) -> "Config":
+    def model_copy(self, *, update: Any = None, deep: bool = False) -> Self:
         copied = super().model_copy(update=update, deep=deep)
         copied._apply_env_limit_defaults()
         return copied
