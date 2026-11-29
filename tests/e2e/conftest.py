@@ -9,7 +9,11 @@ explicitly.
 State isolation: e2e never reads or writes the user's state file, so it cannot
 spend their daily order budget. One private state file is shared per test
 session (so the cached login is reused: the broker allows 1 login/s) and is
-exported as CAPCTL_STATE_FILE for both in-process tests and CLI subprocesses."""
+exported as CAPCTL_STATE_FILE for both in-process tests and CLI subprocesses.
+
+Environment guard: every e2e test fails (it is not skipped) unless the resolved
+config targets the demo environment. CLI subprocesses inherit the same
+environment and env file, and `run_cli` additionally forces CAP_ENV=demo."""
 
 from pathlib import Path
 
@@ -41,3 +45,23 @@ def _use_real_env(monkeypatch, e2e_state_file):
 
         reset_config()
     reset_state_store()
+
+
+DEMO_ONLY = "e2e tests run only against the demo environment"
+
+
+@pytest.fixture(autouse=True)
+def _demo_only(request, _use_real_env):
+    """Fail any e2e test whose resolved config is not the demo environment."""
+    if request.node.get_closest_marker("e2e") is None:
+        return  # offline registry checks share this directory
+    from capital_cli.core.config import CapEnv, get_config, reset_config
+
+    try:
+        env = get_config().cap_env
+    except Exception as exc:  # noqa: BLE001 - an unresolvable config is not demo
+        pytest.fail(f"{DEMO_ONLY} (the config could not be resolved: {exc})")
+    finally:
+        reset_config()
+    if env != CapEnv.DEMO:
+        pytest.fail(f"{DEMO_ONLY} (CAP_ENV resolves to {env.value})")

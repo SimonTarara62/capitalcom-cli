@@ -15,3 +15,4 @@ build/
 
 # internal planning docs (not distributed)
 docs/superpowers/
+.superpowers/

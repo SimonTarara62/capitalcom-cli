@@ -70,12 +70,14 @@ def test_sdk_amend_keeps_unmentioned_side_and_removes_on_request():
             preview = await app.trading.preview_position(req)
             assert preview.all_checks_passed, preview.checks
             deal_id: str | None = None
-            executed = False
+            attempted = False
+            body_error: BaseException | None = None
             try:
+                # From here on an order may exist, even if execute_position raises.
+                attempted = True
                 result = await app.trading.execute_position(
                     preview.preview_id, confirm=True, timeout_s=30
                 )
-                executed = True
                 deal_id = _deal_id(result)
                 assert (result.get("confirmation") or {}).get("status") == "ACCEPTED", result
                 assert deal_id, result
@@ -104,8 +106,11 @@ def test_sdk_amend_keeps_unmentioned_side_and_removes_on_request():
                 final = (await app.trading.get_position(deal_id))["position"]
                 assert final.get("profitLevel") is None, final
                 assert abs(float(final["stopLevel"]) - new_stop) < 0.02, (new_stop, final)
+            except BaseException as exc:
+                body_error = exc
+                raise
             finally:
-                if executed:
+                if attempted:
                     try:
                         to_close: list[str] = [deal_id] if deal_id else []
                         if not deal_id:
@@ -127,6 +132,11 @@ def test_sdk_amend_keeps_unmentioned_side_and_removes_on_request():
                             await app.trading.close_position(did, confirm=True, timeout_s=30)
                     except Exception as exc:  # noqa: BLE001 - must not mask the test failure
                         problems.append(f"cleanup failed: {exc!r}")
+                if body_error is not None and problems:
+                    # Report both: the test failure and the position that may be left open.
+                    raise AssertionError(
+                        f"test failed: {body_error!r}; and {'; '.join(problems)}"
+                    ) from body_error
         return problems
 
     problems = asyncio.run(_run())
