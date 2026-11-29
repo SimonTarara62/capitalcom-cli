@@ -6,6 +6,7 @@ import shlex
 import subprocess
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 from pydantic import Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -30,6 +31,29 @@ class PreviewReuse(str, Enum):
     BLOCK = "block"
     ALLOW = "allow"
     ASK = "ask"
+
+
+# Risk limits whose default depends on CAP_ENV. Live stays strict; demo is usable.
+LIMIT_FIELDS: tuple[str, ...] = (
+    "cap_max_orders_per_day",
+    "cap_max_open_positions",
+    "cap_max_position_size",
+    "cap_max_working_order_size",
+)
+ENV_LIMIT_DEFAULTS: dict[CapEnv, dict[str, float]] = {
+    CapEnv.LIVE: {
+        "cap_max_orders_per_day": 20,
+        "cap_max_open_positions": 3,
+        "cap_max_position_size": 1.0,
+        "cap_max_working_order_size": 1.0,
+    },
+    CapEnv.DEMO: {
+        "cap_max_orders_per_day": 200,
+        "cap_max_open_positions": 10,
+        "cap_max_position_size": 100000.0,
+        "cap_max_working_order_size": 100000.0,
+    },
+}
 
 
 def _resolve_env_file() -> str | None:
@@ -69,10 +93,28 @@ class Config(BaseSettings):
     # Trading safety controls
     cap_allow_trading: bool = Field(default=False)
     cap_allowed_epics: str = Field(default="")
-    cap_max_position_size: float = Field(default=1.0, gt=0)
-    cap_max_working_order_size: float = Field(default=1.0, gt=0)
-    cap_max_open_positions: int = Field(default=3, ge=0)
-    cap_max_orders_per_day: int = Field(default=20, ge=0)
+    # Defaults below are the strict live values (fail-safe); when unset they are
+    # replaced by the CAP_ENV default via _apply_env_limit_defaults().
+    cap_max_position_size: float = Field(
+        default=1.0,
+        gt=0,
+        description="Default depends on CAP_ENV (live 1.0, demo 100000) when unset.",
+    )
+    cap_max_working_order_size: float = Field(
+        default=1.0,
+        gt=0,
+        description="Default depends on CAP_ENV (live 1.0, demo 100000) when unset.",
+    )
+    cap_max_open_positions: int = Field(
+        default=3,
+        ge=0,
+        description="Default depends on CAP_ENV (live 3, demo 10) when unset.",
+    )
+    cap_max_orders_per_day: int = Field(
+        default=20,
+        ge=0,
+        description="Default depends on CAP_ENV (live 20, demo 200) when unset.",
+    )
     cap_require_explicit_confirm: bool = Field(default=True)
     cap_dry_run: bool = Field(default=False)
 
@@ -98,6 +140,20 @@ class Config(BaseSettings):
     )
     cap_ping_interval_s: int = Field(default=480)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_blank_limits(cls, data: Any) -> Any:
+        """A blank limit value (e.g. ``CAP_MAX_ORDERS_PER_DAY=``) means unset."""
+        if isinstance(data, dict):
+            blank = [
+                k
+                for k in LIMIT_FIELDS
+                if k in data and isinstance(data[k], str) and not data[k].strip()
+            ]
+            if blank:
+                data = {k: v for k, v in data.items() if k not in blank}
+        return data
+
     @field_validator("cap_preview_reuse", mode="before")
     @classmethod
     def normalize_preview_reuse(cls, v: object) -> object:
@@ -116,6 +172,47 @@ class Config(BaseSettings):
         if upper_v not in valid:
             raise ValueError(f"Invalid log level: {v}. Must be one of {valid}")
         return upper_v
+
+    @model_validator(mode="after")
+    def _env_limit_defaults(self) -> "Config":
+        self._apply_env_limit_defaults()
+        return self
+
+    def _apply_env_limit_defaults(self) -> None:
+        """Write the CAP_ENV default into every limit that was not set explicitly.
+
+        Writes straight into ``__dict__`` so ``model_fields_set`` keeps meaning
+        "explicitly provided".
+        """
+        defaults = ENV_LIMIT_DEFAULTS[self.cap_env]
+        for name in LIMIT_FIELDS:
+            if name not in self.model_fields_set:
+                self.__dict__[name] = defaults[name]
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name == "cap_env":
+            self._apply_env_limit_defaults()
+
+    def model_copy(self, *, update: Any = None, deep: bool = False) -> "Config":
+        copied = super().model_copy(update=update, deep=deep)
+        copied._apply_env_limit_defaults()
+        return copied
+
+    @property
+    def limit_sources(self) -> dict[str, str]:
+        """Whether each risk limit was set explicitly or is the CAP_ENV default."""
+        return {
+            name: "set" if name in self.model_fields_set else "default" for name in LIMIT_FIELDS
+        }
+
+    @property
+    def effective_limits(self) -> dict[str, dict[str, Any]]:
+        """Each risk limit's value and where it came from."""
+        sources = self.limit_sources
+        return {
+            name: {"value": getattr(self, name), "source": sources[name]} for name in LIMIT_FIELDS
+        }
 
     @model_validator(mode="after")
     def validate_trading_config(self) -> "Config":
