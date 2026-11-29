@@ -449,3 +449,92 @@ def test_stale_break_guard_and_stale_lock_recover(state_file):
     StateStore().save_preview(preview)
     assert StateStore().load_preview(preview.preview_id) is not None
     assert not lock.exists() and not breaker.exists()
+
+
+# ----- final fix: undeletable stale lock must not spin -----
+
+
+def _run_save_in_thread(store, timeout: float = 3.0):
+    import threading
+
+    outcome: list = []
+
+    def worker() -> None:
+        try:
+            store.save_preview(_make_preview())
+            outcome.append(None)
+        except Exception as exc:  # noqa: BLE001 - inspected by the caller
+            outcome.append(exc)
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    t.join(timeout)
+    return t.is_alive(), outcome
+
+
+def _deny_unlink_of(monkeypatch, target):
+    from pathlib import Path
+
+    original = Path.unlink
+    calls = {"n": 0}
+
+    def fake_unlink(self, missing_ok=False):
+        if self == target:
+            calls["n"] += 1
+            raise PermissionError(13, "Operation not permitted", str(self))
+        return original(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", fake_unlink)
+    return calls
+
+
+def test_undeletable_stale_lock_times_out_without_spinning(state_file, monkeypatch):
+    import time
+
+    from capital_cli.core import state as state_mod
+    from capital_cli.core.errors import CapitalCLIError, ErrorCode
+
+    monkeypatch.setattr(state_mod, "_LOCK_TIMEOUT_S", 0.3)
+    lock = _lock_path(state_file)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("")
+    _age(lock)
+    calls = _deny_unlink_of(monkeypatch, lock)
+
+    start = time.monotonic()
+    alive, outcome = _run_save_in_thread(state_mod.StateStore())
+    assert not alive, "_locked kept spinning past _LOCK_TIMEOUT_S"
+    assert time.monotonic() - start < 1.5
+    assert len(outcome) == 1 and isinstance(outcome[0], CapitalCLIError)
+    assert outcome[0].code == ErrorCode.INTERNAL_ERROR
+    assert "State file is locked" in outcome[0].message
+    # Sleeps _LOCK_POLL_S between attempts: a busy-spin would make thousands.
+    assert calls["n"] < 200
+    assert lock.exists()
+
+
+def test_undeletable_stale_break_guard_times_out_without_spinning(state_file, monkeypatch):
+    import time
+
+    from capital_cli.core import state as state_mod
+    from capital_cli.core.errors import CapitalCLIError, ErrorCode
+
+    monkeypatch.setattr(state_mod, "_LOCK_TIMEOUT_S", 0.3)
+    lock = _lock_path(state_file)
+    breaker = lock.with_name(lock.name + ".break")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("")
+    breaker.write_text("")
+    _age(lock)
+    _age(breaker)
+    calls = _deny_unlink_of(monkeypatch, breaker)
+
+    start = time.monotonic()
+    alive, outcome = _run_save_in_thread(state_mod.StateStore())
+    assert not alive, "_locked kept spinning past _LOCK_TIMEOUT_S"
+    assert time.monotonic() - start < 1.5
+    assert len(outcome) == 1 and isinstance(outcome[0], CapitalCLIError)
+    assert outcome[0].code == ErrorCode.INTERNAL_ERROR
+    assert "State file is locked" in outcome[0].message
+    assert calls["n"] < 200
+    assert lock.exists() and breaker.exists()

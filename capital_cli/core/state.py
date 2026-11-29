@@ -60,15 +60,17 @@ class StateStore:
         while True:
             if _try_create(lock, token):
                 break
-            if _break_stale_lock(lock):
-                continue
+            # The deadline applies whatever the reason the lock is unavailable,
+            # including a stale lock that cannot be deleted.
+            progressed = _break_stale_lock(lock)
             if time.monotonic() >= deadline:
                 raise CapitalCLIError(
                     ErrorCode.INTERNAL_ERROR,
                     f"State file is locked: {lock}. "
                     "Remove it if no other capctl process is running.",
                 )
-            time.sleep(_LOCK_POLL_S)
+            if not progressed:
+                time.sleep(_LOCK_POLL_S)
         try:
             yield
         finally:
@@ -242,8 +244,19 @@ def _is_stale(path: Path) -> bool:
         return False
 
 
+def _remove(path: Path) -> bool:
+    """Delete ``path``; True if it is gone (already-missing counts as gone)."""
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return True
+    except OSError:  # e.g. owned by another user, immutable, or held open
+        return False
+    return True
+
+
 def _break_stale_lock(lock: Path) -> bool:
-    """Remove ``lock`` if stale; True if the caller should retry at once.
+    """Remove ``lock`` if stale; True only if a stale file was actually removed.
 
     Removal happens only while holding a secondary ``<lock>.break`` file
     (also O_EXCL), and staleness is re-checked under it. This closes the
@@ -257,16 +270,9 @@ def _break_stale_lock(lock: Path) -> bool:
     if not _try_create(breaker):
         # Someone else is breaking. Only clear the breaker itself if it was
         # left behind by a process that crashed mid-takeover.
-        if _is_stale(breaker):
-            with contextlib.suppress(OSError):
-                breaker.unlink()
-            return True
-        return False
+        return _is_stale(breaker) and _remove(breaker)
     try:
-        if _is_stale(lock):
-            with contextlib.suppress(OSError):
-                lock.unlink()
-        return True
+        return _is_stale(lock) and _remove(lock)
     finally:
         with contextlib.suppress(OSError):
             breaker.unlink()
