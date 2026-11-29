@@ -83,9 +83,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   logout. With `CAP_PERSIST_SESSION=true` (the default) it is stored with the
   session in the state file, so it also holds across commands. Precedence:
   explicit argument, then `CAP_DEFAULT_ACCOUNT_ID`, then the remembered
-  selection. A switch that fails is not remembered. The account set by
-  `CAP_DEFAULT_ACCOUNT_ID` (or the CLI's global `--account` option) is applied
-  but never remembered as the selection.
+  selection. A switch that fails is not remembered. A pinned account
+  (`CAP_DEFAULT_ACCOUNT_ID`, or the CLI's global `--account` option) is applied
+  but not remembered: a later run without the pin returns to the remembered
+  selection; when there is no remembered selection, the cached session stays on
+  the pinned account until it expires (then the broker's default account
+  applies) or until the account is switched.
 - **Switching to the account that is already active is not an error.** The
   broker refuses it (`error.not-different.accountId`); the switch now returns
   `{}` and counts as done.

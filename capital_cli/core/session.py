@@ -272,8 +272,9 @@ class SessionManager:
 
         # Token is present and live (e.g. restored from cache). login() handles the
         # target-account switch on its own paths, but a still-valid/restored token
-        # skips login entirely, so reconcile the active account here.
-        target_account = self.config.cap_default_account_id
+        # skips login entirely, so reconcile the active account here: the pin,
+        # else the remembered selection (the selection itself is unchanged).
+        target_account = self.config.cap_default_account_id or self.selected_account_id
         if target_account and target_account != self.account_id:
             logger.info(f"Reconciling active account to {target_account}")
             await self._switch(target_account, remember=False)

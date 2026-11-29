@@ -91,11 +91,13 @@ re-login (and, with `CAP_PERSIST_SESSION=true`, across processes) until
 `logout()`. Precedence: an explicit argument, then `CAP_DEFAULT_ACCOUNT_ID`, then
 the remembered selection. A switch that fails is not remembered.
 
-Only an explicit choice is remembered. The account named by
-`CAP_DEFAULT_ACCOUNT_ID` (the CLI's global `--account` option sets it for one
-invocation) is switched to, but `selected_account_id` stays what it was, in
-memory and in the state file; a later process without it goes back to the
-remembered selection, or to the broker's default account. `capctl session
+Only an explicit choice is remembered. A pinned account (`CAP_DEFAULT_ACCOUNT_ID`;
+the CLI's global `--account` option sets it for one invocation) is applied but
+not remembered: `selected_account_id` stays what it was, in memory and in the
+state file. A later run without the pin returns to the remembered selection.
+When there is no remembered selection, the cached session stays on the pinned
+account until it expires (then the broker's default account applies) or until
+the account is switched. `capctl session
 login --account ID` and `capctl session switch ID` are explicit choices.
 Switching to the account that is already active is not an error: the broker
 refuses it with `error.not-different.accountId`, and the switch returns `{}`

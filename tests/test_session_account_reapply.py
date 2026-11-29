@@ -442,3 +442,66 @@ async def test_other_400_on_switch_still_raises(env):
     with pytest.raises(UpstreamError):
         await sm.switch_account("A")
     assert sm.selected_account_id is None
+
+
+# --- the live-token reconcile returns to the remembered selection ---
+
+
+def _live_cached(account_id, selected=None):
+    from capital_cli.core.state import get_state_store
+
+    now = datetime.now(timezone.utc).isoformat()
+    get_state_store().save_session(
+        env="demo", cst="C", x_security_token="X", last_used_at=now,
+        account_id=account_id, selected_account_id=selected,
+    )
+
+
+async def test_unpinned_live_session_returns_to_selection_after_pinned_run(monkeypatch, tmp_path):
+    from capital_cli.core.state import get_state_store
+
+    _env(monkeypatch, tmp_path)
+    sm = _sm()
+    await sm.login()
+    await sm.switch_account("B")
+    _env(monkeypatch, tmp_path, default="P")
+    sm2 = _sm(_Client("B"))
+    await sm2.ensure_logged_in()  # live cached tokens: reconcile to the pin
+    assert sm2.account_id == "P"
+    assert sm2.selected_account_id == "B"
+    rec = get_state_store().load_session("demo")
+    assert (rec["account_id"], rec["selected_account_id"]) == ("P", "B")
+    _env(monkeypatch, tmp_path)
+    sm3 = _sm(_Client("P"))
+    assert sm3.tokens is not None
+    await sm3.ensure_logged_in()
+    assert sm3.client.puts == [{"accountId": "B"}]
+    assert sm3.account_id == "B"
+    assert sm3.selected_account_id == "B"
+
+
+async def test_unpinned_live_session_without_selection_stays_on_pinned_account(env):
+    _live_cached("P")
+    sm = _sm(_Client("P"))
+    await sm.ensure_logged_in()
+    assert sm.client.puts == []
+    assert sm.account_id == "P"
+    assert sm.selected_account_id is None
+
+
+async def test_live_session_already_on_selection_sends_no_put(env):
+    _live_cached("B", selected="B")
+    sm = _sm(_Client("B"))
+    await sm.ensure_logged_in()
+    assert sm.client.puts == []
+    assert sm.account_id == "B"
+
+
+async def test_pin_beats_selection_in_live_reconcile(monkeypatch, tmp_path):
+    _env(monkeypatch, tmp_path, default="P")
+    _live_cached("B", selected="B")
+    sm = _sm(_Client("B"))
+    await sm.ensure_logged_in()
+    assert sm.client.puts == [{"accountId": "P"}]
+    assert sm.account_id == "P"
+    assert sm.selected_account_id == "B"
