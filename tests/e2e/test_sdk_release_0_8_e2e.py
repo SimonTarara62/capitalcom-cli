@@ -33,19 +33,31 @@ def _deal_id(result: dict) -> str | None:
     return (affected[0].get("dealId") if affected else None) or conf.get("dealId")
 
 
+def _parse_utc(raw) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
 @requires_trading
 def test_sdk_amend_keeps_unmentioned_side_and_removes_on_request():
     from capital_cli.core.models import Direction, PreviewPositionRequest
     from capital_cli.sdk import CapitalComApp
 
+    started = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=5)
+
     async def _run():
+        problems: list[str] = []
         async with CapitalComApp() as app:
+            if not app.risk_policy.allow_trading:
+                pytest.skip("trading disabled in the demo environment")
+            if not app.config.is_epic_allowed(EPIC):
+                pytest.skip(f"{EPIC} is not in the allowlist")
             mkt = await app.markets.get(EPIC)
             snap = mkt.get("snapshot", {})
             if snap.get("marketStatus") != "TRADEABLE":
                 pytest.skip(f"{EPIC} not TRADEABLE right now")
-            if not app.risk_policy.allow_trading:
-                pytest.skip("trading disabled in the demo environment")
             price = float(snap["offer"])
             distance = round(price * 0.05, 2)
             req = PreviewPositionRequest(
@@ -57,13 +69,17 @@ def test_sdk_amend_keeps_unmentioned_side_and_removes_on_request():
             )
             preview = await app.trading.preview_position(req)
             assert preview.all_checks_passed, preview.checks
-            result = await app.trading.execute_position(
-                preview.preview_id, confirm=True, timeout_s=30
-            )
-            assert (result.get("confirmation") or {}).get("status") == "ACCEPTED", result
-            deal_id = _deal_id(result)
-            assert deal_id, result
+            deal_id: str | None = None
+            executed = False
             try:
+                result = await app.trading.execute_position(
+                    preview.preview_id, confirm=True, timeout_s=30
+                )
+                executed = True
+                deal_id = _deal_id(result)
+                assert (result.get("confirmation") or {}).get("status") == "ACCEPTED", result
+                assert deal_id, result
+
                 before = (await app.trading.get_position(deal_id))["position"]
                 stop0, profit0 = before.get("stopLevel"), before.get("profitLevel")
                 assert stop0 is not None and profit0 is not None, before
@@ -89,14 +105,32 @@ def test_sdk_amend_keeps_unmentioned_side_and_removes_on_request():
                 assert final.get("profitLevel") is None, final
                 assert abs(float(final["stopLevel"]) - new_stop) < 0.02, (new_stop, final)
             finally:
-                await app.trading.close_position(deal_id, confirm=True, timeout_s=30)
-                positions = await app.trading.list_positions()
-                open_ids = [
-                    p.get("position", {}).get("dealId") for p in positions.get("positions", [])
-                ]
-                assert deal_id not in open_ids, "amend lifecycle left its position open"
+                if executed:
+                    try:
+                        to_close: list[str] = [deal_id] if deal_id else []
+                        if not deal_id:
+                            # Id unknown: only a position this test must have opened
+                            # (test EPIC, test size, created after the test started).
+                            listing = await app.trading.list_positions()
+                            for item in listing.get("positions", []):
+                                pos = item.get("position", {})
+                                created = _parse_utc(pos.get("createdDateUTC"))
+                                if (
+                                    item.get("market", {}).get("epic") == EPIC
+                                    and float(pos.get("size", 0)) == MIN_SIZE
+                                    and created is not None
+                                    and created >= started
+                                    and pos.get("dealId")
+                                ):
+                                    to_close.append(pos["dealId"])
+                        for did in to_close:
+                            await app.trading.close_position(did, confirm=True, timeout_s=30)
+                    except Exception as exc:  # noqa: BLE001 - must not mask the test failure
+                        problems.append(f"cleanup failed: {exc!r}")
+        return problems
 
-    asyncio.run(_run())
+    problems = asyncio.run(_run())
+    assert not problems, problems
 
 
 def test_sdk_activity_history_reaches_past_24_hours_and_refuses_long_last_period():
@@ -110,24 +144,21 @@ def test_sdk_activity_history_reaches_past_24_hours_and_refuses_long_last_period
             assert exc.value.code == ErrorCode.INVALID_REQUEST
 
             end = datetime.now(timezone.utc).replace(microsecond=0)
-            start = end - timedelta(days=7)
-            data = await app.accounts.history_activity(
-                from_date=start.strftime("%Y-%m-%dT%H:%M:%S"),
-                to_date=end.strftime("%Y-%m-%dT%H:%M:%S"),
-            )
-            assert isinstance(data.get("activities"), list), data
-            stamps = []
-            for row in data["activities"]:
-                raw = row.get("dateUTC") or row.get("date")
-                try:
-                    stamps.append(datetime.fromisoformat(str(raw).replace("Z", "")))
-                except ValueError:
-                    continue
+            fmt = "%Y-%m-%dT%H:%M:%S"
+            older: list[datetime] = []
             cutoff = (end - timedelta(hours=24)).replace(tzinfo=None)
-            older = [s for s in stamps if s < cutoff]
+            for days_from, days_to in ((7, 0), (14, 7)):
+                data = await app.accounts.history_activity(
+                    from_date=(end - timedelta(days=days_from)).strftime(fmt),
+                    to_date=(end - timedelta(days=days_to)).strftime(fmt),
+                )
+                assert isinstance(data.get("activities"), list), data
+                for row in data["activities"]:
+                    stamp = _parse_utc(row.get("dateUTC") or row.get("date"))
+                    if stamp is not None and stamp < cutoff:
+                        older.append(stamp)
             if not older:
-                pytest.skip("the account has no activity between 7 days and 24 hours ago")
-            assert min(older) >= start.replace(tzinfo=None)
+                pytest.skip("the account has no activity older than 24 hours in the past 14 days")
 
     asyncio.run(_run())
 

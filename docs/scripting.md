@@ -67,7 +67,8 @@ esac
 - `trade amend-position` / `amend-order` carry over the stop, take-profit, level
   and expiry you do not mention; use `--remove-stop` / `--remove-profit` to drop
   one. The JSON result has the request that was sent as `amend_request`. An
-  unreadable position or order fails with `NOT_FOUND` (exit 1); an amend with nothing to change exits 2 (`INVALID_REQUEST`).
+  unreadable position or order fails with `NOT_FOUND` (exit 1); an amend with
+  nothing to change exits 2 (`INVALID_REQUEST`).
 - `stream portfolio --json` prints one JSON line per snapshot with `positions`
   (rows with `current_price` and `pnl`), `total_pnl`, `prices` (closing-side
   price per EPIC, `null` before a price is known) and `timestamp`. With

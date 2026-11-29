@@ -184,10 +184,14 @@ by you or is the default.
 
 | Limit | Setting | What a user sees when it is hit |
 |-------|---------|---------------------------------|
-| Orders per day | `CAP_MAX_ORDERS_PER_DAY` | `Daily order limit reached (N/LIMIT today, resets at 00:00 UTC). The limit is set by CAP_MAX_ORDERS_PER_DAY.` |
+| Orders per day | `CAP_MAX_ORDERS_PER_DAY` | Failed preview check `daily_order_limit`: `Daily order limit reached (N/LIMIT today, resets at 00:00 UTC). The limit is set by CAP_MAX_ORDERS_PER_DAY.` |
 | Open positions | `CAP_MAX_OPEN_POSITIONS` | `Open position limit reached (N/LIMIT). Close a position or raise CAP_MAX_OPEN_POSITIONS.` (`RISK_LIMIT`, exit 4) |
-| Position size | `CAP_MAX_POSITION_SIZE` | `Size X exceeds the limit of L set by CAP_MAX_POSITION_SIZE.` |
-| Working-order size | `CAP_MAX_WORKING_ORDER_SIZE` | The same message naming `CAP_MAX_WORKING_ORDER_SIZE` |
+| Position size | `CAP_MAX_POSITION_SIZE` | Failed preview check `max_position_size`: `Size X exceeds the limit of L set by CAP_MAX_POSITION_SIZE.` |
+| Working-order size | `CAP_MAX_WORKING_ORDER_SIZE` | Failed preview check `max_working_order_size`: the same message naming `CAP_MAX_WORKING_ORDER_SIZE` |
+
+A failed preview check does not stop the preview command; executing that preview
+exits 8 with `PREVIEW_CHECKS_FAILED`. The open-position limit is checked when you
+execute and exits 4.
 
 The daily count resets at 00:00 UTC. Sizes are in the market's own units, so a
 foreign-exchange size is in currency units: the live default of `1.0` blocks
@@ -288,7 +292,7 @@ capctl account topup 1000 --yes                 # demo environment only
 History limits: `--last` is at most 86400 seconds (24 hours); a larger value is
 refused locally (`INVALID_REQUEST`), so use `--from` / `--to` for older rows.
 Dates are ISO 8601 and read as UTC (a bare date means midnight); with dates,
-`--last` is ignored and a missing `--to` is now. Activity is served one day per
+`--last` is ignored; for activity a missing `--to` is now (and a missing `--from` is a day before `--to`), for transactions a missing bound is simply not sent. Activity is served one day per
 request, so a window is fetched in day-sized requests and joined (at most 31
 days per call). Transactions are sent in a single request and the broker returns
 at most 100 rows, newest first: narrow the window to reach older ones.

@@ -46,14 +46,16 @@ changes state.
 ### Exit 4: "Epic 'X' not in allowlist"
 Add the EPIC to `CAP_ALLOWED_EPICS` in `.env`.
 
-### Exit 4: "Daily order limit reached (N/LIMIT today, resets at 00:00 UTC)"
-The day's order counter is at `CAP_MAX_ORDERS_PER_DAY`. The count resets at
+### Failed preview check: "Daily order limit reached (N/LIMIT today, resets at 00:00 UTC)"
+This is the `daily_order_limit` check of a preview: the preview command itself
+succeeds and shows the check as failed, and executing that preview exits 8
+(`PREVIEW_CHECKS_FAILED`). The day's order counter is at `CAP_MAX_ORDERS_PER_DAY`. The count resets at
 00:00 UTC. Unset, the limit is 20 on live and 200 on demo; `capctl doctor`
 shows the value in effect, how many orders are used, and whether you set the
 limit. Raising it on a live account raises your real-money exposure.
 
-### "Size X exceeds the limit of L set by CAP_MAX_POSITION_SIZE"
-The size is above your size ceiling (`CAP_MAX_WORKING_ORDER_SIZE` for working
+### Failed preview check: "Size X exceeds the limit of L set by CAP_MAX_POSITION_SIZE"
+A preview check (executing the preview exits 8, `PREVIEW_CHECKS_FAILED`). The size is above your size ceiling (`CAP_MAX_WORKING_ORDER_SIZE` for working
 orders). Unset, it is `1.0` on live and `100000` on demo. If the message adds
 that the broker minimum for the EPIC is above the limit, the market cannot be
 traded under that limit at all: foreign-exchange sizes are in currency units, so
@@ -61,16 +63,16 @@ the live default of `1.0` blocks them until you raise the setting. Raise the
 limit only as far as your plan needs; on a live account that raises your
 real-money exposure.
 
-### "Open position limit reached (N/LIMIT)"
-Close a position or raise `CAP_MAX_OPEN_POSITIONS` (live `3`, demo `10` when
+### Exit 4: "Open position limit reached (N/LIMIT)"
+Raised when you execute a position (`RISK_LIMIT`). Close a position or raise `CAP_MAX_OPEN_POSITIONS` (live `3`, demo `10` when
 unset).
 
-### "Size X is not a multiple of the broker increment ..."
+### Failed preview check: "Size X is not a multiple of the broker increment ..."
 The preview output has `suggested_size`, the nearest valid size. Use it, or pass
 `--auto-normalize-size` to the preview command.
 
-### "Market X is not open for trading (status: ...)"
-The `market_open` check of a position preview failed because the market is
+### Failed preview check: "Market X is not open for trading (status: ...)"
+The `market_open` check of a position preview failed (executing it exits 8) because the market is
 closed or suspended. Retry when it opens, or place a working order, which can be
 placed while a market is closed.
 
