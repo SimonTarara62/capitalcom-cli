@@ -138,3 +138,205 @@ def test_load_preview_from_06x_record_without_new_keys(state_file):
     loaded = StateStore().load_preview("old-1")
     assert loaded is not None
     assert loaded.executed_at is None and loaded.deal_reference is None
+
+
+# ----- atomic single-use claim (Task 2) -----
+
+_T1 = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _lock_path(state_file):
+    return state_file.with_name(state_file.name + ".lock")
+
+
+def test_claim_saved_preview_then_second_claim_is_refused(state_file):
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    store = StateStore()
+    store.save_preview(preview)
+
+    assert store.claim_preview(preview, _T1) is None
+    loaded = store.load_preview(preview.preview_id)
+    assert loaded is not None and loaded.executed_at == _T1
+
+    refused = store.claim_preview(preview, _T1 + timedelta(seconds=1))
+    assert isinstance(refused, PreviewResult)
+    assert refused.executed_at == _T1
+    assert not _lock_path(state_file).exists()
+
+
+def test_claim_inserts_missing_preview_as_claimed(state_file):
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    store = StateStore()
+    assert store.claim_preview(preview, _T1) is None
+    loaded = store.load_preview(preview.preview_id)
+    assert loaded is not None
+    assert loaded.executed_at == _T1
+    assert loaded.normalized_request == {"epic": "GOLD"}
+
+
+def test_refused_claim_returns_deal_reference(state_file):
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    store = StateStore()
+    store.save_preview(preview)
+    assert store.claim_preview(preview, _T1) is None
+    store.set_preview_deal_reference(preview.preview_id, "DR-42")
+    refused = store.claim_preview(preview, _T1)
+    assert refused is not None and refused.deal_reference == "DR-42"
+
+
+def test_release_claim_clears_fields_and_allows_new_claim(state_file):
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    store = StateStore()
+    store.save_preview(preview)
+    assert store.claim_preview(preview, _T1) is None
+    store.set_preview_deal_reference(preview.preview_id, "DR-1")
+    store.release_preview_claim(preview.preview_id)
+    loaded = store.load_preview(preview.preview_id)
+    assert loaded is not None
+    assert loaded.executed_at is None and loaded.deal_reference is None
+    assert store.claim_preview(preview, _T1) is None
+
+
+def test_release_and_set_deal_reference_are_noops_when_missing(state_file):
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    store.release_preview_claim("missing")
+    store.set_preview_deal_reference("missing", "DR")
+    assert store.load_preview("missing") is None
+    assert not _lock_path(state_file).exists()
+
+
+def test_claim_is_visible_to_a_fresh_store_instance(state_file):
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    StateStore().save_preview(preview)
+    assert StateStore().claim_preview(preview, _T1) is None
+    refused = StateStore().claim_preview(preview, _T1)
+    assert refused is not None and refused.executed_at == _T1
+
+
+def test_concurrent_claims_exactly_one_wins(state_file):
+    import threading
+
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    StateStore().save_preview(preview)
+    n = 8
+    barrier = threading.Barrier(n)
+    results: list = [None] * n
+    errors: list = []
+
+    def worker(i: int) -> None:
+        store = StateStore(state_file)
+        barrier.wait()
+        try:
+            results[i] = ("ok", store.claim_preview(preview, _T1))
+        except Exception as exc:  # noqa: BLE001 - surfaced by the assert below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    winners = [r for r in results if r == ("ok", None)]
+    assert len(winners) == 1
+    assert not _lock_path(state_file).exists()
+
+
+def test_concurrent_increments_lose_no_update(state_file):
+    import threading
+
+    from capital_cli.core.state import StateStore
+
+    barrier = threading.Barrier(2)
+    errors: list = []
+
+    def worker() -> None:
+        store = StateStore(state_file)
+        barrier.wait()
+        try:
+            for _ in range(25):
+                store.increment_order_count("2026-11-29")
+        except Exception as exc:  # noqa: BLE001 - surfaced by the assert below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert StateStore(state_file).get_order_count("2026-11-29") == 50
+
+
+def test_stale_lock_is_taken_over(state_file):
+    import os
+    import time
+
+    from capital_cli.core.state import StateStore
+
+    lock = _lock_path(state_file)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("")
+    old = time.time() - 60
+    os.utime(lock, (old, old))
+
+    preview = _make_preview()
+    StateStore().save_preview(preview)
+    assert StateStore().load_preview(preview.preview_id) is not None
+    assert not lock.exists()
+
+
+def test_held_lock_times_out_fail_closed(state_file, monkeypatch):
+    from capital_cli.core import state as state_mod
+    from capital_cli.core.errors import CapitalCLIError, ErrorCode
+
+    monkeypatch.setattr(state_mod, "_LOCK_TIMEOUT_S", 0.2)
+    lock = _lock_path(state_file)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("")
+
+    with pytest.raises(CapitalCLIError) as excinfo:
+        state_mod.StateStore().save_preview(_make_preview())
+    assert excinfo.value.code == ErrorCode.INTERNAL_ERROR
+    assert str(lock) in excinfo.value.message
+    assert lock.exists()  # a live lock is never removed by a waiter
+
+
+def test_lock_file_absent_after_every_write_method(state_file):
+    from capital_cli.core.state import StateStore
+
+    lock = _lock_path(state_file)
+    store = StateStore()
+    preview = _make_preview()
+    store.save_preview(preview)
+    assert not lock.exists()
+    store.claim_preview(preview, _T1)
+    assert not lock.exists()
+    store.set_preview_deal_reference(preview.preview_id, "DR")
+    assert not lock.exists()
+    store.release_preview_claim(preview.preview_id)
+    assert not lock.exists()
+    store.delete_preview(preview.preview_id)
+    assert not lock.exists()
+    store.increment_order_count("2026-11-29")
+    assert not lock.exists()
+    store.save_session(env="demo", cst="c", x_security_token="x", last_used_at="t", account_id=None)
+    assert not lock.exists()
+    store.clear_session()
+    assert not lock.exists()
