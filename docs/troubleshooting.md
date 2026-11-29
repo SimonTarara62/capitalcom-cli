@@ -58,7 +58,9 @@ unknown`.
 Since 0.7.0 a preview can be executed only once (`CAP_PREVIEW_REUSE=block`,
 the default). Running `execute-position` or `execute-order` again with the same
 `preview_id` is refused without sending an order. If the message gives a
-deal reference, the order was placed; check `capctl trade positions`. If it says
+deal reference, the broker accepted the request for processing (the
+confirmation can still report a rejection); check `capctl trade positions` /
+`capctl trade orders` (or the confirmation) for the outcome. If it says
 the outcome is unknown, the request may have reached the broker (timeout,
 network error or HTTP 5xx): check `trade positions` / `trade orders` before creating a new
 preview. To trade again, run a new `trade preview-*`. Setting

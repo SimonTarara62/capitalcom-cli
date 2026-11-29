@@ -76,7 +76,10 @@ Previews are single-use by default, so a retry of the same `preview_id` is
 refused with `PREVIEW_ALREADY_USED` (exit code 8) instead of placing a second
 order. If the message says the outcome is unknown, the order may have landed:
 reconcile with `trade positions` / `trade orders` before creating a new
-preview. If it names a deal reference, the order was already executed.
+preview. If it names a deal reference, the broker accepted the request for
+processing; the confirmation can still report a rejection, so check
+`capctl trade positions` / `capctl trade orders` (or the confirmation) for the
+outcome.
 
 The same applies to `close`/`cancel`/`amend-*`: re-check `trade positions` /
 `trade orders` to see whether the mutation already took effect.
