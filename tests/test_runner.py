@@ -91,7 +91,9 @@ def test_run_adds_yes_hint_for_confirm_required(capsys):
 
     with pytest.raises(typer.Exit):
         run(out, _do)
-    assert "Explicit confirmation required. Pass --yes to proceed." in capsys.readouterr().err
+    # Rich wraps at the console width (80 columns on CI), so compare ignoring line breaks.
+    err = " ".join(capsys.readouterr().err.split())
+    assert "Explicit confirmation required. Pass --yes to proceed." in err
 
 
 def test_preview_account_mismatch_exit_code():
