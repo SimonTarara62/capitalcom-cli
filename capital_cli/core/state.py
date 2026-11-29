@@ -182,12 +182,14 @@ class StateStore:
     # ----- session tokens (issue #10) -----
 
     def save_session(self, *, env: str, cst: str, x_security_token: str,
-                     last_used_at: str, account_id: str | None) -> None:
+                     last_used_at: str, account_id: str | None,
+                     selected_account_id: str | None = None) -> None:
         with self._locked():
             data = self._read()
             data["session"] = {
                 "env": env, "cst": cst, "x_security_token": x_security_token,
                 "last_used_at": last_used_at, "account_id": account_id,
+                "selected_account_id": selected_account_id,
             }
             self._write(data)
 

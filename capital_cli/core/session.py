@@ -32,6 +32,9 @@ class SessionManager:
         self.client.set_relogin(self._force_relogin)
         self.tokens: SessionTokens | None = None
         self.account_id: str | None = None
+        # The account explicitly chosen via switch_account() / login(account_id=...);
+        # re-applied after every re-login until logout().
+        self.selected_account_id: str | None = None
         self._login_lock = asyncio.Lock()
         self._state = get_state_store()
         if self.config.cap_persist_session:
@@ -48,6 +51,10 @@ class SessionManager:
                 x_security_token=cached["x_security_token"],
                 last_used_at=cached["last_used_at"],
             )
+            selected = cached.get("selected_account_id")
+            if isinstance(selected, str) and selected:
+                # Adopt even when the tokens are stale: the next login re-applies it.
+                self.selected_account_id = selected
             if tokens.is_expired():
                 self._state.clear_session()
                 return
@@ -68,6 +75,7 @@ class SessionManager:
             x_security_token=self.tokens.x_security_token,
             last_used_at=self.tokens.last_used_at.isoformat(),
             account_id=self.account_id,
+            selected_account_id=self.selected_account_id,
         )
 
     async def _force_relogin(self) -> None:
@@ -134,7 +142,11 @@ class SessionManager:
                 logger.info(f"Login successful, account: {self.account_id}")
 
                 # Switch account if requested
-                target_account = account_id or self.config.cap_default_account_id
+                target_account = (
+                    account_id or self.config.cap_default_account_id or self.selected_account_id
+                )
+                if account_id:
+                    self.selected_account_id = account_id
                 if target_account and target_account != self.account_id:
                     await self.switch_account(target_account)
 
@@ -169,6 +181,7 @@ class SessionManager:
 
         # Update stored account ID
         self.account_id = account_id
+        self.selected_account_id = account_id
         self._persist_session()
 
         return response.json()
@@ -205,8 +218,11 @@ class SessionManager:
         return response.json() if response.text else {}
 
     async def logout(self) -> None:
-        """End session and clear tokens."""
+        """End session and clear tokens (and the remembered account selection)."""
+        self.selected_account_id = None
         if not self.tokens:
+            if self.config.cap_persist_session:
+                self._state.clear_session()
             logger.debug("Not logged in, nothing to logout")
             return
 
