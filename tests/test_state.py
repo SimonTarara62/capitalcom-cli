@@ -538,3 +538,66 @@ def test_undeletable_stale_break_guard_times_out_without_spinning(state_file, mo
     assert "State file is locked" in outcome[0].message
     assert calls["n"] < 200
     assert lock.exists() and breaker.exists()
+
+
+# ----- pruning expired previews on save -----
+
+
+def _aged(seconds: int, **overrides) -> PreviewResult:
+    return _make_preview(
+        created_at=datetime.now(timezone.utc) - timedelta(seconds=seconds), **overrides
+    )
+
+
+def _raw_previews(path):
+    import json
+
+    return json.loads(path.read_text()).get("previews", {})
+
+
+def test_save_with_ttl_prunes_only_expired_records(state_file):
+    import json
+
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    old, young = _aged(121), _aged(119)
+    store.save_preview(old)
+    store.save_preview(young)
+    data = json.loads(state_file.read_text())
+    data["previews"]["garbage"] = {"created_at": "garbage"}
+    data["previews"]["nondict"] = "oops"
+    data["previews"]["nodate"] = {"preview_id": "nodate"}
+    state_file.write_text(json.dumps(data))
+
+    saved = _aged(1000)  # the one being saved is never removed, even if old
+    store.save_preview(saved, ttl_s=120)
+
+    previews = _raw_previews(state_file)
+    assert old.preview_id not in previews
+    assert young.preview_id in previews
+    assert saved.preview_id in previews
+    assert "garbage" in previews
+    assert "nondict" in previews
+    assert "nodate" in previews
+
+
+def test_save_without_ttl_prunes_nothing(state_file):
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    old = _aged(100000)
+    store.save_preview(old)
+    store.save_preview(_make_preview())
+    assert old.preview_id in _raw_previews(state_file)
+
+
+def test_many_expired_records_collapse_on_one_save(state_file):
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    for _ in range(400):
+        store.save_preview(_aged(500))
+    assert len(_raw_previews(state_file)) == 400
+    store.save_preview(_make_preview(), ttl_s=120)
+    assert len(_raw_previews(state_file)) == 1

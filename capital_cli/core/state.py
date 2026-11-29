@@ -18,7 +18,7 @@ import os
 import time
 import uuid
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -96,10 +96,19 @@ class StateStore:
 
     # ----- previews -----
 
-    def save_preview(self, preview: PreviewResult) -> None:
+    def save_preview(self, preview: PreviewResult, *, ttl_s: int | None = None) -> None:
+        """Store ``preview``; with ``ttl_s``, also drop records at least that old.
+
+        Records that are not dicts or lack a parseable ``created_at`` are left
+        alone, and the preview being saved is never pruned.
+        """
         with self._locked():
             data = self._read()
             previews = data.setdefault("previews", {})
+            if ttl_s is not None:
+                now = datetime.now(timezone.utc)
+                for key in [k for k, raw in previews.items() if _is_expired_record(raw, now, ttl_s)]:
+                    del previews[key]
             previews[preview.preview_id] = json.loads(preview.model_dump_json())
             self._write(data)
 
@@ -199,6 +208,19 @@ def _parse_preview(raw: Any) -> PreviewResult | None:
         return PreviewResult.model_validate(raw)
     except Exception:  # noqa: BLE001 - corrupt entry is equivalent to missing
         return None
+
+
+def _is_expired_record(raw: Any, now: datetime, ttl_s: int) -> bool:
+    """True when ``raw`` is a preview record whose ``created_at`` is at least ``ttl_s`` old."""
+    if not isinstance(raw, dict):
+        return False
+    try:
+        created = TypeAdapter(datetime).validate_python(raw["created_at"])
+    except Exception:  # noqa: BLE001 - unparseable or missing: not ours to prune
+        return False
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return (now - created).total_seconds() >= ttl_s
 
 
 def _refusal_from_corrupt(

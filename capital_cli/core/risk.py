@@ -241,6 +241,41 @@ class RiskEngine:
                 details={"open_positions": count, "limit": limit},
             )
 
+    def _finish(
+        self,
+        request: PreviewPositionRequest,
+        checks: list[RiskCheck],
+        *,
+        effective_size: float | None = None,
+        extra: dict[str, Any] | None = None,
+        estimated_entry: float | None = None,
+        estimated_risk_notes: str | None = None,
+        suggested_size: float | None = None,
+    ) -> PreviewResult:
+        """Build, cache and persist a preview (passed or failed).
+
+        ``normalized_request`` is always the request itself with the effective
+        size once known; ``extra`` carries order-specific fields. Storing failed
+        previews lets a later execute report which checks failed.
+        """
+        normalized_request = request.model_dump(mode="json")
+        if effective_size is not None:
+            normalized_request["size"] = effective_size
+        if extra:
+            normalized_request.update(extra)
+        result = PreviewResult(
+            normalized_request=normalized_request,
+            checks=checks,
+            all_checks_passed=all(c.passed for c in checks),
+            estimated_entry=estimated_entry,
+            estimated_risk_notes=estimated_risk_notes,
+            suggested_size=suggested_size,
+        )
+        self._preview_cache[result.preview_id] = result
+        self.state.save_preview(result, ttl_s=self.config.cap_preview_cache_ttl_s)
+        logger.info(f"Created preview {result.preview_id} for {request.epic}")
+        return result
+
     async def preview_position(
         self,
         request: PreviewPositionRequest,
@@ -261,6 +296,21 @@ class RiskEngine:
         Returns:
             Preview result with checks and normalized values
         """
+        return await self._preview(
+            request,
+            size_policy_limit=size_policy_limit,
+            size_policy_label=size_policy_label,
+            extra=None,
+        )
+
+    async def _preview(
+        self,
+        request: PreviewPositionRequest,
+        *,
+        size_policy_limit: float | None,
+        size_policy_label: str,
+        extra: dict[str, Any] | None,
+    ) -> PreviewResult:
         if size_policy_limit is None:
             size_policy_limit = self.config.cap_max_position_size
         checks: list[RiskCheck] = []
@@ -274,11 +324,7 @@ class RiskEngine:
                     message="Trading is disabled (CAP_ALLOW_TRADING=false)",
                 )
             )
-            return PreviewResult(
-                normalized_request={},
-                checks=checks,
-                all_checks_passed=False,
-            )
+            return self._finish(request, checks, extra=extra)
 
         checks.append(RiskCheck(check="trading_enabled", passed=True, message="Trading is enabled"))
 
@@ -291,11 +337,7 @@ class RiskEngine:
                     message=f"Epic '{request.epic}' not in allowlist",
                 )
             )
-            return PreviewResult(
-                normalized_request={},
-                checks=checks,
-                all_checks_passed=False,
-            )
+            return self._finish(request, checks, extra=extra)
 
         checks.append(
             RiskCheck(
@@ -308,11 +350,7 @@ class RiskEngine:
         checks.append(daily_check)
 
         if not daily_check.passed:
-            return PreviewResult(
-                normalized_request={},
-                checks=checks,
-                all_checks_passed=False,
-            )
+            return self._finish(request, checks, extra=extra)
 
         # Fetch market details
         try:
@@ -326,11 +364,7 @@ class RiskEngine:
                     message=f"Failed to fetch market details: {str(e)}",
                 )
             )
-            return PreviewResult(
-                normalized_request={},
-                checks=checks,
-                all_checks_passed=False,
-            )
+            return self._finish(request, checks, extra=extra)
 
         checks.append(
             RiskCheck(check="market_details", passed=True, message="Market details fetched")
@@ -354,10 +388,11 @@ class RiskEngine:
         )
         checks.append(size_check)
         if not size_check.passed:
-            return PreviewResult(
-                normalized_request={"requested_size": request.size},
-                checks=checks,
-                all_checks_passed=False,
+            return self._finish(
+                request,
+                checks,
+                effective_size=effective_size,
+                extra=extra,
                 suggested_size=suggested_size,
             )
 
@@ -377,11 +412,7 @@ class RiskEngine:
                     f"so {request.epic} cannot be traded under this limit."
                 )
             checks.append(RiskCheck(check=size_policy_label, passed=False, message=message))
-            return PreviewResult(
-                normalized_request={},
-                checks=checks,
-                all_checks_passed=False,
-            )
+            return self._finish(request, checks, effective_size=effective_size, extra=extra)
 
         checks.append(
             RiskCheck(
@@ -391,10 +422,6 @@ class RiskEngine:
             )
         )
 
-        # Build normalized request (mode='json' to serialize enums as strings)
-        normalized_request = request.model_dump(mode="json")
-        normalized_request["size"] = effective_size
-
         # Extract snapshot for entry price estimate
         snapshot = market_data.get("snapshot", {})
         estimated_entry = None
@@ -403,21 +430,14 @@ class RiskEngine:
         else:
             estimated_entry = snapshot.get("bid")
 
-        # Create preview result
-        result = PreviewResult(
-            normalized_request=normalized_request,
-            checks=checks,
-            all_checks_passed=all(c.passed for c in checks),
+        return self._finish(
+            request,
+            checks,
+            effective_size=effective_size,
+            extra=extra,
             estimated_entry=estimated_entry,
             estimated_risk_notes="Preview only; actual execution may differ based on market conditions.",
         )
-
-        # Cache the preview
-        self._preview_cache[result.preview_id] = result
-        self.state.save_preview(result)
-        logger.info(f"Created preview {result.preview_id} for {request.epic}")
-
-        return result
 
     async def preview_working_order(self, request: PreviewWorkingOrderRequest) -> PreviewResult:
         """Preview a working order (similar to position preview)."""
@@ -437,25 +457,19 @@ class RiskEngine:
             auto_normalize_size=request.auto_normalize_size,
         )
 
+        # Order-specific fields are stored with the preview so the CLI's separate
+        # execute-order process (which loads from the state file) sees them.
+        extra: dict[str, Any] = {"type": request.type.value, "level": request.level}
+        if request.good_till_date:
+            extra["good_till_date"] = request.good_till_date
+
         # Run position checks, but enforce the working-order size ceiling.
-        result = await self.preview_position(
+        return await self._preview(
             position_request,
             size_policy_limit=self.config.cap_max_working_order_size,
             size_policy_label="max_working_order_size",
+            extra=extra,
         )
-
-        # Add working order specific fields
-        if result.all_checks_passed:
-            result.normalized_request["type"] = request.type.value
-            result.normalized_request["level"] = request.level
-            if request.good_till_date:
-                result.normalized_request["good_till_date"] = request.good_till_date
-            # preview_position already persisted this preview WITHOUT the working
-            # order fields; re-save so the CLI's separate execute-order process
-            # (which loads from the state file) sees type/level. (#working-order-exec)
-            self.state.save_preview(result)
-
-        return result
 
     def get_preview(self, preview_id: str) -> PreviewResult:
         """
@@ -585,9 +599,15 @@ class RiskEngine:
         if preview_id:
             preview = self.get_preview(preview_id)
             if not preview.all_checks_passed:
+                failed = [
+                    {"check": c.check, "message": c.message} for c in preview.checks if not c.passed
+                ]
+                listing = "; ".join(f"{f['check']}: {f['message']}" for f in failed)
                 raise PreviewError(
-                    "Preview checks failed, cannot execute",
-                    code="PREVIEW_CHECKS_FAILED",
+                    f"Preview {preview_id} did not pass its checks and cannot be executed: "
+                    f"{listing}. Fix the cause and create a new preview.",
+                    code=ErrorCode.PREVIEW_CHECKS_FAILED,
+                    details={"failed_checks": failed},
                 )
 
     def validate_mutation_guards(self, *, confirm: bool) -> None:

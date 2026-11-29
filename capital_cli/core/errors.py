@@ -180,8 +180,13 @@ class UpstreamError(CapitalCLIError):
 class PreviewError(CapitalCLIError):
     """Preview-related error."""
 
-    def __init__(self, message: str, code: str = ErrorCode.PREVIEW_NOT_FOUND) -> None:
-        super().__init__(code, message)
+    def __init__(
+        self,
+        message: str,
+        code: str = ErrorCode.PREVIEW_NOT_FOUND,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code, message, details)
 
 
 # ============================================================
