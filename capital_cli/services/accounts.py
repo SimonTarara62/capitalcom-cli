@@ -59,8 +59,8 @@ def _check_last_period(last_period: int) -> None:
 def _parse_bounds(
     from_date: str | None, to_date: str | None
 ) -> tuple[datetime | None, datetime | None]:
-    start = _to_broker_datetime(from_date, "from_date") if from_date else None
-    end = _to_broker_datetime(to_date, "to_date") if to_date else None
+    start = _to_broker_datetime(from_date, "from_date") if from_date is not None else None
+    end = _to_broker_datetime(to_date, "to_date") if to_date is not None else None
     if start is not None and end is not None and start > end:
         raise CapitalCLIError(ErrorCode.INVALID_REQUEST, "from_date must be before to_date.")
     return start, end
@@ -158,6 +158,7 @@ class AccountService:
             end = _utcnow().replace(microsecond=0)
         if start is None:
             start = end - timedelta(days=1)
+        # Re-check: a defaulted bound (now / to - 1 day) can invert the order.
         if start > end:
             raise CapitalCLIError(ErrorCode.INVALID_REQUEST, "from_date must be before to_date.")
         span = end - start
@@ -184,8 +185,9 @@ class AccountService:
             if first:
                 result = dict(data)
                 first = False
+            earlier = list(activities)  # only rows from earlier chunks count as duplicates
             for row in data.get("activities", []):
-                if row not in activities:
+                if row not in earlier:
                     activities.append(row)
             chunk_end = chunk_start
         result["activities"] = activities

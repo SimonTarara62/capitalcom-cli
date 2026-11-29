@@ -110,14 +110,10 @@ async def test_seven_day_window_chunks(wired):
 
 
 async def test_results_concatenated_in_order(wired):
-    c = wired(lambda n, p: {"activities": [{"dealId": f"D{n}a"}, {"dealId": f"D{n}b"}], "x": n})
-    out = await c_call(c)
+    wired(lambda n, p: {"activities": [{"dealId": f"D{n}a"}, {"dealId": f"D{n}b"}], "x": n})
+    out = await AccountService().history_activity(from_date="2026-11-26", to_date="2026-11-29")
     assert [a["dealId"] for a in out["activities"]] == ["D0a", "D0b", "D1a", "D1b", "D2a", "D2b"]
     assert out["x"] == 0
-
-
-async def c_call(_c):
-    return await AccountService().history_activity(from_date="2026-11-26", to_date="2026-11-29")
 
 
 async def test_36_hour_window_two_requests(wired):
@@ -138,12 +134,30 @@ async def test_exactly_24_hours_single_request(wired):
     assert len(c.params) == 1
 
 
-async def test_boundary_duplicate_skipped(wired):
-    dup = {"dealId": "DUP", "dateUTC": "2026-11-28T00:00:00.000"}
-    c = wired(lambda n, p: {"activities": [dup, {"dealId": f"U{n}"}]})
+async def test_edge_duplicate_across_adjacent_chunks_skipped(wired):
+    edge = {"dealId": "EDGE", "dateUTC": "2026-11-28T00:00:00.000"}
+
+    def responder(n, p):
+        # the edge row shows up at the end of chunk 0 and the start of chunk 1 only
+        return {"activities": {0: [{"dealId": "A"}, edge], 1: [edge, {"dealId": "B"}]}.get(n, [])}
+
+    wired(responder)
+    out = await AccountService().history_activity(from_date="2026-11-26", to_date="2026-11-29")
+    assert [a["dealId"] for a in out["activities"]] == ["A", "EDGE", "B"]
+
+
+async def test_identical_rows_within_one_chunk_survive_single_request(wired):
+    row = {"dealId": "SAME", "type": "POSITION"}
+    wired(lambda n, p: {"activities": [row, dict(row)]})
+    out = await AccountService().history_activity(from_date="2026-11-28", to_date="2026-11-29")
+    assert out["activities"] == [row, row]
+
+
+async def test_identical_rows_within_one_chunk_survive_multi_chunk(wired):
+    row = {"dealId": "SAME"}
+    wired(lambda n, p: {"activities": [row, dict(row)] if n == 0 else [{"dealId": f"U{n}"}]})
     out = await AccountService().history_activity(from_date="2026-11-27", to_date="2026-11-29")
-    assert c is not None
-    assert [a["dealId"] for a in out["activities"]] == ["DUP", "U0", "U1"]
+    assert [a["dealId"] for a in out["activities"]] == ["SAME", "SAME", "U1"]
 
 
 async def test_only_from_date_uses_now(wired):
@@ -229,3 +243,44 @@ async def test_detailed_and_deal_id_on_every_chunk(wired):
     )
     assert len(c.params) == 2
     assert all(p["detailed"] == "true" and p["dealId"] == "D1" for p in c.params)
+
+
+@pytest.mark.parametrize("method", ["history_activity", "history_transactions"])
+@pytest.mark.parametrize("kw", ["from_date", "to_date"])
+async def test_empty_date_string_refused(wired, method, kw):
+    c = wired()
+    with pytest.raises(CapitalCLIError) as ei:
+        await getattr(AccountService(), method)(**{kw: ""})
+    assert ei.value.code == ErrorCode.INVALID_REQUEST
+    assert f"{kw} is not a valid ISO 8601 date-time: ''." in str(ei.value)
+    assert c.params == []
+
+
+async def test_lowercase_z_and_fractional_seconds(wired):
+    c = wired()
+    await AccountService().history_transactions(
+        from_date="2026-11-22T10:00:00z", to_date="2026-11-22T11:00:00.250Z"
+    )
+    assert c.params[0] == {"from": "2026-11-22T10:00:00", "to": "2026-11-22T11:00:00"}
+    c2 = wired()
+    await AccountService().history_transactions(from_date="2026-11-22T10:00:00.250Z")
+    assert c2.params[0]["from"] == "2026-11-22T10:00:00"
+
+
+async def test_from_equals_to_single_request(wired):
+    c = wired()
+    await AccountService().history_activity(
+        from_date="2026-11-28T10:00:00", to_date="2026-11-28T10:00:00"
+    )
+    assert len(c.params) == 1
+    assert c.params[0]["from"] == c.params[0]["to"] == "2026-11-28T10:00:00"
+
+
+async def test_31_days_plus_one_second_rejected(wired):
+    c = wired()
+    with pytest.raises(CapitalCLIError) as ei:
+        await AccountService().history_activity(
+            from_date="2026-10-29T00:00:00", to_date="2026-11-29T00:00:01"
+        )
+    assert "limited to 31 days per call (got 32 days)." in str(ei.value)
+    assert c.params == []

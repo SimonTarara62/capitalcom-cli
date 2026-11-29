@@ -411,8 +411,8 @@ $ capctl account history-activity [OPTIONS]
 **Options**:
 
 * `--last <int>`: Last N seconds (max 86400).  [default: 600]
-* `--from <str>`: Start ISO 8601.
-* `--to <str>`: End ISO 8601.
+* `--from <str>`: Start, ISO 8601 in UTC (a bare date means midnight).
+* `--to <str>`: End, ISO 8601 in UTC (a bare date means midnight).
 * `--detailed`: Include full activity details.
 * `--deal-id <str>`: Filter to a single deal ID.
 * `--help`: Show this message and exit.
@@ -431,8 +431,8 @@ $ capctl account history-transactions [OPTIONS]
 
 * `--last <int>`: Last N seconds (max 86400).  [default: 600]
 * `--type <str>`: Transaction type filter.
-* `--from <str>`: Start ISO 8601.
-* `--to <str>`: End ISO 8601.
+* `--from <str>`: Start, ISO 8601 in UTC (a bare date means midnight).
+* `--to <str>`: End, ISO 8601 in UTC (a bare date means midnight).
 * `--help`: Show this message and exit.
 
 ### `capctl account topup`
