@@ -17,10 +17,10 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class Endpoint:
     id: str
-    http: str          # REST verb+path or WS destination, or "(local)" for risk-engine ops
-    cli: str           # CLI command path
-    sdk: str | None    # SDK method dotted path, or None if not exposed on the SDK (N/A)
-    category: str      # session | account | market | position | order | trade | watchlist | stream
+    http: str  # REST verb+path or WS destination, or "(local)" for risk-engine ops
+    cli: str  # CLI command path
+    sdk: str | None  # SDK method dotted path, or None if not exposed on the SDK (N/A)
+    category: str  # session | account | market | position | order | trade | watchlist | stream
     mutating: bool
 
 
@@ -28,45 +28,265 @@ class Endpoint:
 ENDPOINTS: list[Endpoint] = [
     Endpoint("session.time", "GET /time", "session time", "session.server_time", "session", False),
     Endpoint("session.ping", "GET /ping", "session ping", "session.ping", "session", False),
-    Endpoint("session.details", "GET /session", "session details", "session.details", "session", False),
-    Endpoint("session.encryption_key", "GET /session/encryptionKey", "session encryption-key", "session.encryption_key", "session", False),
+    Endpoint(
+        "session.details", "GET /session", "session details", "session.details", "session", False
+    ),
+    Endpoint(
+        "session.encryption_key",
+        "GET /session/encryptionKey",
+        "session encryption-key",
+        "session.encryption_key",
+        "session",
+        False,
+    ),
     Endpoint("session.login", "POST /session", "session login", "session.login", "session", True),
-    Endpoint("session.switch", "PUT /session", "session switch", "session.switch_account", "session", True),
-    Endpoint("session.logout", "DELETE /session", "session logout", "session.logout", "session", True),
+    Endpoint(
+        "session.switch",
+        "PUT /session",
+        "session switch",
+        "session.switch_account",
+        "session",
+        True,
+    ),
+    Endpoint(
+        "session.logout", "DELETE /session", "session logout", "session.logout", "session", True
+    ),
     Endpoint("account.list", "GET /accounts", "account list", "accounts.list", "account", False),
-    Endpoint("account.prefs_get", "GET /accounts/preferences", "account prefs-get", "accounts.get_preferences", "account", False),
-    Endpoint("account.prefs_set", "PUT /accounts/preferences", "account prefs-set", "accounts.set_preferences", "account", True),
-    Endpoint("account.history_activity", "GET /history/activity", "account history-activity", "accounts.history_activity", "account", False),
-    Endpoint("account.history_transactions", "GET /history/transactions", "account history-transactions", "accounts.history_transactions", "account", False),
-    Endpoint("account.topup", "POST /accounts/topUp", "account topup", "accounts.demo_topup", "account", True),
+    Endpoint(
+        "account.prefs_get",
+        "GET /accounts/preferences",
+        "account prefs-get",
+        "accounts.get_preferences",
+        "account",
+        False,
+    ),
+    Endpoint(
+        "account.prefs_set",
+        "PUT /accounts/preferences",
+        "account prefs-set",
+        "accounts.set_preferences",
+        "account",
+        True,
+    ),
+    Endpoint(
+        "account.history_activity",
+        "GET /history/activity",
+        "account history-activity",
+        "accounts.history_activity",
+        "account",
+        False,
+    ),
+    Endpoint(
+        "account.history_transactions",
+        "GET /history/transactions",
+        "account history-transactions",
+        "accounts.history_transactions",
+        "account",
+        False,
+    ),
+    Endpoint(
+        "account.topup",
+        "POST /accounts/topUp",
+        "account topup",
+        "accounts.demo_topup",
+        "account",
+        True,
+    ),
     Endpoint("market.search", "GET /markets", "market search", "markets.search", "market", False),
     Endpoint("market.get", "GET /markets/{epic}", "market get", "markets.get", "market", False),
-    Endpoint("market.nav_root", "GET /marketnavigation", "market nav-root", "markets.navigation_root", "market", False),
-    Endpoint("market.nav_node", "GET /marketnavigation/{id}", "market nav-node", "markets.navigation_node", "market", False),
-    Endpoint("market.prices", "GET /prices/{epic}", "market prices", "markets.prices", "market", False),
-    Endpoint("market.sentiment", "GET /clientsentiment", "market sentiment", "markets.sentiment", "market", False),
-    Endpoint("position.list", "GET /positions", "trade positions", "trading.list_positions", "position", False),
-    Endpoint("position.get", "GET /positions/{dealId}", "trade position", "trading.get_position", "position", False),
-    Endpoint("position.preview", "(local)", "trade preview-position", "trading.preview_position", "position", False),
-    Endpoint("position.execute", "POST /positions", "trade execute-position", "trading.execute_position", "position", True),
-    Endpoint("position.amend", "PUT /positions/{dealId}", "trade amend-position", "trading.amend_position", "position", True),
-    Endpoint("position.close", "DELETE /positions/{dealId}", "trade close", "trading.close_position", "position", True),
-    Endpoint("order.list", "GET /workingorders", "trade orders", "trading.list_orders", "order", False),
-    Endpoint("order.preview", "(local)", "trade preview-order", "trading.preview_working_order", "order", False),
-    Endpoint("order.execute", "POST /workingorders", "trade execute-order", "trading.execute_working_order", "order", True),
-    Endpoint("order.amend", "PUT /workingorders/{dealId}", "trade amend-order", "trading.amend_order", "order", True),
-    Endpoint("order.cancel", "DELETE /workingorders/{dealId}", "trade cancel", "trading.cancel_order", "order", True),
-    Endpoint("trade.confirm", "GET /confirms/{dealRef}", "trade confirm", "confirmations.get_confirmation", "trade", False),
-    Endpoint("watchlist.list", "GET /watchlists", "watchlist list", "watchlists.list", "watchlist", False),
-    Endpoint("watchlist.create", "POST /watchlists", "watchlist create", "watchlists.create", "watchlist", True),
-    Endpoint("watchlist.get", "GET /watchlists/{id}", "watchlist get", "watchlists.get", "watchlist", False),
-    Endpoint("watchlist.add", "PUT /watchlists/{id}", "watchlist add", "watchlists.add_market", "watchlist", True),
-    Endpoint("watchlist.remove", "DELETE /watchlists/{id}/{epic}", "watchlist remove", "watchlists.remove_market", "watchlist", True),
-    Endpoint("watchlist.delete", "DELETE /watchlists/{id}", "watchlist delete", "watchlists.delete", "watchlist", True),
-    Endpoint("stream.prices", "WS marketData.subscribe", "stream prices", "stream.prices", "stream", False),
-    Endpoint("stream.candles", "WS OHLCMarketData.subscribe", "stream candles", "stream.candles", "stream", False),
-    Endpoint("stream.alerts", "WS quotes (level cross)", "stream alerts", "stream.alerts", "stream", False),
-    Endpoint("stream.portfolio", "WS quotes (position epics)", "stream portfolio", "stream.portfolio", "stream", False),
+    Endpoint(
+        "market.nav_root",
+        "GET /marketnavigation",
+        "market nav-root",
+        "markets.navigation_root",
+        "market",
+        False,
+    ),
+    Endpoint(
+        "market.nav_node",
+        "GET /marketnavigation/{id}",
+        "market nav-node",
+        "markets.navigation_node",
+        "market",
+        False,
+    ),
+    Endpoint(
+        "market.prices", "GET /prices/{epic}", "market prices", "markets.prices", "market", False
+    ),
+    Endpoint(
+        "market.sentiment",
+        "GET /clientsentiment",
+        "market sentiment",
+        "markets.sentiment",
+        "market",
+        False,
+    ),
+    Endpoint(
+        "position.list",
+        "GET /positions",
+        "trade positions",
+        "trading.list_positions",
+        "position",
+        False,
+    ),
+    Endpoint(
+        "position.get",
+        "GET /positions/{dealId}",
+        "trade position",
+        "trading.get_position",
+        "position",
+        False,
+    ),
+    Endpoint(
+        "position.preview",
+        "(local)",
+        "trade preview-position",
+        "trading.preview_position",
+        "position",
+        False,
+    ),
+    Endpoint(
+        "position.execute",
+        "POST /positions",
+        "trade execute-position",
+        "trading.execute_position",
+        "position",
+        True,
+    ),
+    Endpoint(
+        "position.amend",
+        "PUT /positions/{dealId}",
+        "trade amend-position",
+        "trading.amend_position",
+        "position",
+        True,
+    ),
+    Endpoint(
+        "position.close",
+        "DELETE /positions/{dealId}",
+        "trade close",
+        "trading.close_position",
+        "position",
+        True,
+    ),
+    Endpoint(
+        "order.list", "GET /workingorders", "trade orders", "trading.list_orders", "order", False
+    ),
+    Endpoint(
+        "order.preview",
+        "(local)",
+        "trade preview-order",
+        "trading.preview_working_order",
+        "order",
+        False,
+    ),
+    Endpoint(
+        "order.execute",
+        "POST /workingorders",
+        "trade execute-order",
+        "trading.execute_working_order",
+        "order",
+        True,
+    ),
+    Endpoint(
+        "order.amend",
+        "PUT /workingorders/{dealId}",
+        "trade amend-order",
+        "trading.amend_order",
+        "order",
+        True,
+    ),
+    Endpoint(
+        "order.cancel",
+        "DELETE /workingorders/{dealId}",
+        "trade cancel",
+        "trading.cancel_order",
+        "order",
+        True,
+    ),
+    Endpoint(
+        "trade.confirm",
+        "GET /confirms/{dealRef}",
+        "trade confirm",
+        "confirmations.get_confirmation",
+        "trade",
+        False,
+    ),
+    Endpoint(
+        "watchlist.list", "GET /watchlists", "watchlist list", "watchlists.list", "watchlist", False
+    ),
+    Endpoint(
+        "watchlist.create",
+        "POST /watchlists",
+        "watchlist create",
+        "watchlists.create",
+        "watchlist",
+        True,
+    ),
+    Endpoint(
+        "watchlist.get",
+        "GET /watchlists/{id}",
+        "watchlist get",
+        "watchlists.get",
+        "watchlist",
+        False,
+    ),
+    Endpoint(
+        "watchlist.add",
+        "PUT /watchlists/{id}",
+        "watchlist add",
+        "watchlists.add_market",
+        "watchlist",
+        True,
+    ),
+    Endpoint(
+        "watchlist.remove",
+        "DELETE /watchlists/{id}/{epic}",
+        "watchlist remove",
+        "watchlists.remove_market",
+        "watchlist",
+        True,
+    ),
+    Endpoint(
+        "watchlist.delete",
+        "DELETE /watchlists/{id}",
+        "watchlist delete",
+        "watchlists.delete",
+        "watchlist",
+        True,
+    ),
+    Endpoint(
+        "stream.prices",
+        "WS marketData.subscribe",
+        "stream prices",
+        "stream.prices",
+        "stream",
+        False,
+    ),
+    Endpoint(
+        "stream.candles",
+        "WS OHLCMarketData.subscribe",
+        "stream candles",
+        "stream.candles",
+        "stream",
+        False,
+    ),
+    Endpoint(
+        "stream.alerts",
+        "WS quotes (level cross)",
+        "stream alerts",
+        "stream.alerts",
+        "stream",
+        False,
+    ),
+    Endpoint(
+        "stream.portfolio",
+        "WS quotes (position epics)",
+        "stream portfolio",
+        "stream.portfolio",
+        "stream",
+        False,
+    ),
 ]
 
 # The published Capital.com Open API surface: every REST endpoint + WS destination
@@ -129,6 +349,7 @@ OFFICIAL_SURFACE: set[str] = {
 @dataclass
 class Cells:
     """Test-node id covering each matrix cell, or None for untested/unsupported."""
+
     cli_pos: str | None = None
     cli_neg: str | None = None
     sdk_pos: str | None = None
@@ -153,18 +374,26 @@ COVERAGE["session.logout"].cli_neg = f"{_N}::test_cli_usage_error[session.logout
 COVERAGE["account.list"].cli_neg = f"{_N}::test_cli_missing_config[account.list]"
 COVERAGE["account.prefs_get"].cli_neg = f"{_N}::test_cli_missing_config[account.prefs_get]"
 COVERAGE["account.prefs_set"].cli_neg = f"{_N}::test_cli_guard_blocks_mutation[account.prefs_set]"
-COVERAGE["account.history_activity"].cli_neg = f"{_N}::test_cli_usage_error[account.history_activity]"
-COVERAGE["account.history_transactions"].cli_neg = f"{_N}::test_cli_missing_config[account.history_transactions]"
+COVERAGE[
+    "account.history_activity"
+].cli_neg = f"{_N}::test_cli_usage_error[account.history_activity]"
+COVERAGE[
+    "account.history_transactions"
+].cli_neg = f"{_N}::test_cli_missing_config[account.history_transactions]"
 COVERAGE["account.topup"].cli_neg = f"{_N}::test_cli_guard_blocks_mutation[account.topup]"
 COVERAGE["market.search"].cli_neg = f"{_N}::test_cli_invalid_arguments_rejected[market.search]"
 COVERAGE["market.get"].cli_neg = f"{_N}::test_cli_bad_identifier_is_rejected[market.get]"
 COVERAGE["market.nav_root"].cli_neg = f"{_N}::test_cli_missing_config[market.nav_root]"
 COVERAGE["market.nav_node"].cli_neg = f"{_N}::test_cli_bad_identifier_is_rejected[market.nav_node]"
 COVERAGE["market.prices"].cli_neg = f"{_N}::test_cli_bad_identifier_is_rejected[market.prices]"
-COVERAGE["market.sentiment"].cli_neg = f"{_N}::test_cli_bad_identifier_is_rejected[market.sentiment]"
+COVERAGE[
+    "market.sentiment"
+].cli_neg = f"{_N}::test_cli_bad_identifier_is_rejected[market.sentiment]"
 COVERAGE["position.list"].cli_neg = f"{_N}::test_cli_invalid_arguments_rejected[position.list]"
 COVERAGE["position.get"].cli_neg = f"{_N}::test_cli_bad_identifier_is_rejected[position.get]"
-COVERAGE["position.preview"].cli_neg = f"{_N}::test_cli_invalid_arguments_rejected[position.preview]"
+COVERAGE[
+    "position.preview"
+].cli_neg = f"{_N}::test_cli_invalid_arguments_rejected[position.preview]"
 COVERAGE["position.execute"].cli_neg = f"{_N}::test_cli_guard_blocks_mutation[position.execute]"
 COVERAGE["position.amend"].cli_neg = f"{_N}::test_cli_guard_blocks_mutation[position.amend]"
 COVERAGE["position.close"].cli_neg = f"{_N}::test_cli_guard_blocks_mutation[position.close]"
@@ -292,25 +521,45 @@ COVERAGE["position.execute"].sdk_neg = f"{_SN}::test_sdk_execute_position_tradin
 COVERAGE["order.execute"].sdk_neg = f"{_SN}::test_sdk_execute_order_trading_disabled"
 COVERAGE["position.close"].sdk_neg = f"{_SN}::test_sdk_close_trading_disabled"
 COVERAGE["order.cancel"].sdk_neg = f"{_SN}::test_sdk_trade_mutations_trading_disabled[order.cancel]"
-COVERAGE["position.amend"].sdk_neg = f"{_SN}::test_sdk_trade_mutations_trading_disabled[position.amend]"
+COVERAGE[
+    "position.amend"
+].sdk_neg = f"{_SN}::test_sdk_trade_mutations_trading_disabled[position.amend]"
 COVERAGE["order.amend"].sdk_neg = f"{_SN}::test_sdk_trade_mutations_trading_disabled[order.amend]"
-COVERAGE["watchlist.create"].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[watchlist.create]"
-COVERAGE["watchlist.add"].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[watchlist.add]"
-COVERAGE["watchlist.remove"].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[watchlist.remove]"
-COVERAGE["watchlist.delete"].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[watchlist.delete]"
-COVERAGE["account.prefs_set"].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[account.prefs_set]"
-COVERAGE["account.topup"].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[account.topup]"
+COVERAGE[
+    "watchlist.create"
+].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[watchlist.create]"
+COVERAGE[
+    "watchlist.add"
+].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[watchlist.add]"
+COVERAGE[
+    "watchlist.remove"
+].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[watchlist.remove]"
+COVERAGE[
+    "watchlist.delete"
+].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[watchlist.delete]"
+COVERAGE[
+    "account.prefs_set"
+].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[account.prefs_set]"
+COVERAGE[
+    "account.topup"
+].sdk_neg = f"{_SN}::test_sdk_nontrade_mutations_require_confirm[account.topup]"
 COVERAGE["session.time"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[session.time]"
 COVERAGE["session.details"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[session.details]"
-COVERAGE["session.encryption_key"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[session.encryption_key]"
+COVERAGE[
+    "session.encryption_key"
+].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[session.encryption_key]"
 COVERAGE["session.ping"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[session.ping]"
 COVERAGE["session.switch"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[session.switch]"
 COVERAGE["session.logout"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[session.logout]"
 COVERAGE["session.login"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[session.login]"
 COVERAGE["account.list"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[account.list]"
 COVERAGE["account.prefs_get"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[account.prefs_get]"
-COVERAGE["account.history_activity"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[account.history_activity]"
-COVERAGE["account.history_transactions"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[account.history_transactions]"
+COVERAGE[
+    "account.history_activity"
+].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[account.history_activity]"
+COVERAGE[
+    "account.history_transactions"
+].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[account.history_transactions]"
 COVERAGE["market.search"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[market.search]"
 COVERAGE["market.sentiment"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[market.sentiment]"
 COVERAGE["market.nav_root"].sdk_neg = f"{_SN}::test_sdk_missing_config_raises[market.nav_root]"

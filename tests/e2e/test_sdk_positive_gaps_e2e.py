@@ -14,9 +14,7 @@ if not os.environ.get("CAPCTL_E2E"):
     pytest.skip("set CAPCTL_E2E=1", allow_module_level=True)
 
 _TRADING_OK = os.environ.get("CAPCTL_E2E_TRADING") == "I_UNDERSTAND"
-requires_trading = pytest.mark.skipif(
-    not _TRADING_OK, reason="set CAPCTL_E2E_TRADING=I_UNDERSTAND"
-)
+requires_trading = pytest.mark.skipif(not _TRADING_OK, reason="set CAPCTL_E2E_TRADING=I_UNDERSTAND")
 EPIC = "BTCUSD"
 
 
@@ -157,7 +155,8 @@ def test_sdk_position_get_amend_close():
                     timeout_s=30,
                 )
                 assert (amended.get("confirmation") or {}).get("status") in {
-                    "ACCEPTED", "TIMEOUT",
+                    "ACCEPTED",
+                    "TIMEOUT",
                 }, amended
             finally:
                 await app.trading.close_position(deal_id, confirm=True, timeout_s=30)
@@ -185,8 +184,11 @@ def test_sdk_working_order_lifecycle_and_confirm():
             far_below = round(bid * 0.5, 2)
             preview = await app.trading.preview_working_order(
                 PreviewWorkingOrderRequest(
-                    epic=EPIC, direction=Direction.BUY, type=WorkingOrderType.LIMIT,
-                    level=far_below, size=0.001,
+                    epic=EPIC,
+                    direction=Direction.BUY,
+                    type=WorkingOrderType.LIMIT,
+                    level=far_below,
+                    size=0.001,
                 )
             )
             assert preview.all_checks_passed, preview.checks
@@ -207,8 +209,10 @@ def test_sdk_working_order_lifecycle_and_confirm():
                         break
                 assert deal_id, orders
                 amended = await app.trading.amend_order(
-                    deal_id, body={"level": round(far_below * 0.99, 2)},
-                    confirm=True, timeout_s=30,
+                    deal_id,
+                    body={"level": round(far_below * 0.99, 2)},
+                    confirm=True,
+                    timeout_s=30,
                 )
                 assert isinstance(amended, dict)
             finally:

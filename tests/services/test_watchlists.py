@@ -77,12 +77,8 @@ def wired(monkeypatch):
         session = _FakeSession()
         risk = risk if risk is not None else _FakeRisk()
         monkeypatch.setattr("capital_cli.services.watchlists.get_client", lambda: fake)
-        monkeypatch.setattr(
-            "capital_cli.services.watchlists.get_session_manager", lambda: session
-        )
-        monkeypatch.setattr(
-            "capital_cli.services.watchlists.get_risk_engine", lambda: risk
-        )
+        monkeypatch.setattr("capital_cli.services.watchlists.get_session_manager", lambda: session)
+        monkeypatch.setattr("capital_cli.services.watchlists.get_risk_engine", lambda: risk)
         return fake, session, risk
 
     return _wire

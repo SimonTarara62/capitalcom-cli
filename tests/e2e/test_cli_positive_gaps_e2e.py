@@ -14,9 +14,7 @@ if not os.environ.get("CAPCTL_E2E"):
     pytest.skip("set CAPCTL_E2E=1", allow_module_level=True)
 
 _TRADING_OK = os.environ.get("CAPCTL_E2E_TRADING") == "I_UNDERSTAND"
-requires_trading = pytest.mark.skipif(
-    not _TRADING_OK, reason="set CAPCTL_E2E_TRADING=I_UNDERSTAND"
-)
+requires_trading = pytest.mark.skipif(not _TRADING_OK, reason="set CAPCTL_E2E_TRADING=I_UNDERSTAND")
 EPIC = "BTCUSD"
 
 
@@ -95,8 +93,14 @@ def test_cli_working_order_lifecycle():
                 break
         assert deal_id, orders
         amended = _ok(
-            "trade", "amend-order", deal_id, "--level", str(round(far_below * 0.99, 2)),
-            "--yes", "--timeout", "30",
+            "trade",
+            "amend-order",
+            deal_id,
+            "--level",
+            str(round(far_below * 0.99, 2)),
+            "--yes",
+            "--timeout",
+            "30",
         )
         assert (amended.get("confirmation") or {}).get("status") in {"ACCEPTED", "TIMEOUT"}, amended
     finally:

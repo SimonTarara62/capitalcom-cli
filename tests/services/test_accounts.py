@@ -79,9 +79,7 @@ def wired(monkeypatch):
         risk = risk if risk is not None else _FakeRisk()
         config = config if config is not None else _FakeConfig()
         monkeypatch.setattr("capital_cli.services.accounts.get_client", lambda: fake)
-        monkeypatch.setattr(
-            "capital_cli.services.accounts.get_session_manager", lambda: session
-        )
+        monkeypatch.setattr("capital_cli.services.accounts.get_session_manager", lambda: session)
         monkeypatch.setattr("capital_cli.services.accounts.get_risk_engine", lambda: risk)
         monkeypatch.setattr("capital_cli.services.accounts.get_config", lambda: config)
         return fake, session, risk, config
@@ -111,9 +109,7 @@ async def test_get_preferences_hits_endpoint(wired):
 async def test_set_preferences_calls_mutation_guard_before_put(wired):
     risk = _FakeRisk()
     fake, _, _, _ = wired({"status": "SUCCESS"}, risk=risk)
-    out = await AccountService().set_preferences(
-        leverages={"SHARES": 5}, confirm=True
-    )
+    out = await AccountService().set_preferences(leverages={"SHARES": 5}, confirm=True)
     # Guard ran with confirm=True
     assert risk.calls == [{"confirm": True}]
     # PUT issued with the same body the CLI built
@@ -125,9 +121,7 @@ async def test_set_preferences_calls_mutation_guard_before_put(wired):
 
 async def test_set_preferences_body_hedging_and_leverage(wired):
     fake, _, _, _ = wired({"status": "SUCCESS"})
-    await AccountService().set_preferences(
-        hedging=False, leverages={"SHARES": 5}, confirm=True
-    )
+    await AccountService().set_preferences(hedging=False, leverages={"SHARES": 5}, confirm=True)
     assert fake.calls[0][2]["json"] == {
         "hedgingMode": False,
         "leverages": {"SHARES": 5},
@@ -180,9 +174,8 @@ async def test_history_activity_endpoint_and_params(wired):
     assert fake.calls[0][0] == "GET"
     assert fake.calls[0][1] == "/history/activity"
     assert fake.calls[0][2]["params"] == {
-        "lastPeriod": 3600,
-        "from": "2024-01-01",
-        "to": "2024-01-02",
+        "from": "2024-01-01T00:00:00",
+        "to": "2024-01-02T00:00:00",
         "detailed": "true",
         "dealId": "D9",
     }
@@ -202,10 +195,9 @@ async def test_history_transactions_endpoint_and_params(wired):
     assert fake.calls[0][0] == "GET"
     assert fake.calls[0][1] == "/history/transactions"
     assert fake.calls[0][2]["params"] == {
-        "lastPeriod": 600,
         "type": "DEPOSIT",
-        "from": "2024-01-01",
-        "to": "2024-01-02",
+        "from": "2024-01-01T00:00:00",
+        "to": "2024-01-02T00:00:00",
     }
 
 

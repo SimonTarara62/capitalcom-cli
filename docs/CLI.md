@@ -429,7 +429,7 @@ $ capctl account history-transactions [OPTIONS]
 
 **Options**:
 
-* `--last <int>`: Last N seconds.  [default: 600]
+* `--last <int>`: Last N seconds (max 86400).  [default: 600]
 * `--type <str>`: Transaction type filter.
 * `--from <str>`: Start ISO 8601.
 * `--to <str>`: End ISO 8601.

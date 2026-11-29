@@ -115,7 +115,7 @@ def history_activity(
 @app.command("history-transactions")
 def history_transactions(
     ctx: typer.Context,
-    last_period: int = typer.Option(600, "--last", help="Last N seconds."),
+    last_period: int = typer.Option(600, "--last", help="Last N seconds (max 86400)."),
     type_: str | None = typer.Option(None, "--type", help="Transaction type filter."),
     from_date: str | None = typer.Option(None, "--from", help="Start ISO 8601."),
     to_date: str | None = typer.Option(None, "--to", help="End ISO 8601."),

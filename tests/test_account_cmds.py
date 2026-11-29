@@ -82,6 +82,23 @@ def test_history_activity_detailed(runner, mock_account):
     assert params["lastPeriod"] == 3600
 
 
+def test_history_help_documents_last_max(runner):
+    for cmd in ("history-activity", "history-transactions"):
+        result = runner.invoke(app, ["account", cmd, "--help"])
+        assert result.exit_code == 0
+        assert "max 86400" in " ".join(result.stdout.split())
+
+
+def test_history_activity_last_too_large(runner, mock_account):
+    result = runner.invoke(app, ["account", "history-activity", "--last", "90000"])
+    assert result.exit_code == 2
+    assert (
+        "last_period must be at most 86400 seconds (24 hours). "
+        "Use from_date and to_date for older history."
+    ) in " ".join((result.stdout + result.stderr).split())
+    mock_account.get.assert_not_awaited()
+
+
 def _arm_prefs(monkeypatch):
     """Make the risk engine permit the risk-gated prefs-set."""
     from unittest.mock import MagicMock
