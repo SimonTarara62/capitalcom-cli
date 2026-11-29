@@ -92,3 +92,16 @@ def test_run_adds_yes_hint_for_confirm_required(capsys):
     with pytest.raises(typer.Exit):
         run(out, _do)
     assert "Explicit confirmation required. Pass --yes to proceed." in capsys.readouterr().err
+
+
+def test_preview_account_mismatch_exit_code():
+    from capital_cli.core.errors import PreviewError
+
+    out = Output(json_mode=True)
+
+    async def _do():
+        raise PreviewError("wrong account", code=ErrorCode.PREVIEW_ACCOUNT_MISMATCH)
+
+    with pytest.raises(typer.Exit) as exc:
+        run(out, _do)
+    assert exc.value.exit_code == 8

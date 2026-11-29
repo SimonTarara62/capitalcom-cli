@@ -101,7 +101,7 @@ def test_execute_position_blocked_without_yes(runner, mock_trade, monkeypatch):
     # Simulate guard raising when confirm is False.
     from capital_cli.core.errors import ConfirmRequiredError
 
-    def guard(confirm, preview_id=None):
+    def guard(confirm, preview_id=None, account_id=None):
         if not confirm:
             raise ConfirmRequiredError()
 
@@ -281,7 +281,7 @@ def test_amend_position_blocked_without_yes(runner, mock_trade, monkeypatch):
     risk = _arm_execution(monkeypatch)
     from capital_cli.core.errors import ConfirmRequiredError
 
-    def guard(confirm, preview_id=None):
+    def guard(confirm, preview_id=None, account_id=None):
         if not confirm:
             raise ConfirmRequiredError()
 

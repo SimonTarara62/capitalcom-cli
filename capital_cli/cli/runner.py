@@ -46,6 +46,7 @@ EXIT_CODES: dict[str, int] = {
     ErrorCode.PREVIEW_EXPIRED: 8,
     ErrorCode.PREVIEW_CHECKS_FAILED: 8,
     ErrorCode.PREVIEW_ALREADY_USED: 8,
+    ErrorCode.PREVIEW_ACCOUNT_MISMATCH: 8,
 }
 
 

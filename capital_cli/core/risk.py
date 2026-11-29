@@ -251,6 +251,7 @@ class RiskEngine:
         estimated_entry: float | None = None,
         estimated_risk_notes: str | None = None,
         suggested_size: float | None = None,
+        account_id: str | None = None,
     ) -> PreviewResult:
         """Build, cache and persist a preview (passed or failed).
 
@@ -263,8 +264,12 @@ class RiskEngine:
             normalized_request["size"] = effective_size
         if extra:
             normalized_request.update(extra)
+        if any(c.check == "size" and not c.passed for c in checks):
+            # Kept from earlier releases, where this was the whole normalized request.
+            normalized_request["requested_size"] = request.size
         result = PreviewResult(
             normalized_request=normalized_request,
+            account_id=account_id,
             checks=checks,
             all_checks_passed=all(c.passed for c in checks),
             estimated_entry=estimated_entry,
@@ -282,6 +287,8 @@ class RiskEngine:
         *,
         size_policy_limit: float | None = None,
         size_policy_label: str = "max_position_size",
+        account_id: str | None = None,
+        allow_closed_market: bool = False,
     ) -> PreviewResult:
         """
         Preview a position and validate against risk policy.
@@ -292,6 +299,10 @@ class RiskEngine:
                 cap_max_position_size; working-order previews pass
                 cap_max_working_order_size instead.
             size_policy_label: Check name/label for the size-policy ceiling.
+            account_id: Account the preview is created on; execution on another
+                account is refused.
+            allow_closed_market: Do not fail the ``market_open`` check on a closed
+                market (working orders may be placed while a market is closed).
 
         Returns:
             Preview result with checks and normalized values
@@ -301,6 +312,8 @@ class RiskEngine:
             size_policy_limit=size_policy_limit,
             size_policy_label=size_policy_label,
             extra=None,
+            account_id=account_id,
+            allow_closed_market=allow_closed_market,
         )
 
     async def _preview(
@@ -310,6 +323,8 @@ class RiskEngine:
         size_policy_limit: float | None,
         size_policy_label: str,
         extra: dict[str, Any] | None,
+        account_id: str | None = None,
+        allow_closed_market: bool = False,
     ) -> PreviewResult:
         if size_policy_limit is None:
             size_policy_limit = self.config.cap_max_position_size
@@ -324,7 +339,7 @@ class RiskEngine:
                     message="Trading is disabled (CAP_ALLOW_TRADING=false)",
                 )
             )
-            return self._finish(request, checks, extra=extra)
+            return self._finish(request, checks, extra=extra, account_id=account_id)
 
         checks.append(RiskCheck(check="trading_enabled", passed=True, message="Trading is enabled"))
 
@@ -337,7 +352,7 @@ class RiskEngine:
                     message=f"Epic '{request.epic}' not in allowlist",
                 )
             )
-            return self._finish(request, checks, extra=extra)
+            return self._finish(request, checks, extra=extra, account_id=account_id)
 
         checks.append(
             RiskCheck(
@@ -345,12 +360,36 @@ class RiskEngine:
             )
         )
 
-        # Check 3: Daily order limit
+        # Check 3: stop / take-profit inputs (no network needed)
+        conflicts = [
+            f"{level} cannot be combined with {other}; give only one."
+            for level, others in (
+                ("stop_level", ("stop_distance", "stop_amount")),
+                ("profit_level", ("profit_distance", "profit_amount")),
+            )
+            if getattr(request, level) is not None
+            for other in others
+            if getattr(request, other) is not None
+        ]
+        if conflicts:
+            checks.append(
+                RiskCheck(check="exclusive_inputs", passed=False, message=" ".join(conflicts))
+            )
+            return self._finish(request, checks, extra=extra, account_id=account_id)
+        checks.append(
+            RiskCheck(
+                check="exclusive_inputs",
+                passed=True,
+                message="Stop and take-profit inputs are consistent.",
+            )
+        )
+
+        # Check 4: Daily order limit
         daily_check = self._check_daily_limit()
         checks.append(daily_check)
 
         if not daily_check.passed:
-            return self._finish(request, checks, extra=extra)
+            return self._finish(request, checks, extra=extra, account_id=account_id)
 
         # Fetch market details
         try:
@@ -364,11 +403,45 @@ class RiskEngine:
                     message=f"Failed to fetch market details: {str(e)}",
                 )
             )
-            return self._finish(request, checks, extra=extra)
+            return self._finish(request, checks, extra=extra, account_id=account_id)
 
         checks.append(
             RiskCheck(check="market_details", passed=True, message="Market details fetched")
         )
+
+        # Market status (a closed market does not stop the size checks from running)
+        snapshot = market_data.get("snapshot")
+        if not isinstance(snapshot, dict):
+            snapshot = {}
+        status = snapshot.get("marketStatus")
+        if not isinstance(status, str):
+            market_open = RiskCheck(
+                check="market_open",
+                passed=True,
+                message=f"Market status for {request.epic} was not reported.",
+            )
+        elif status == "TRADEABLE":
+            market_open = RiskCheck(
+                check="market_open",
+                passed=True,
+                message=f"Market {request.epic} is open (status: TRADEABLE).",
+            )
+        elif allow_closed_market:
+            market_open = RiskCheck(
+                check="market_open",
+                passed=True,
+                message=(
+                    f"Market {request.epic} is not open (status: {status}); "
+                    "a working order can still be placed."
+                ),
+            )
+        else:
+            market_open = RiskCheck(
+                check="market_open",
+                passed=False,
+                message=f"Market {request.epic} is not open for trading (status: {status}).",
+            )
+        checks.append(market_open)
 
         # Extract dealing rules (broker values may be null/missing/non-finite)
         dealing_rules = market_data.get("dealingRules")
@@ -378,7 +451,7 @@ class RiskEngine:
         max_deal_size = _extract_rule_value(dealing_rules, "maxDealSize", 1000.0)
         min_size_increment = _extract_rule_value(dealing_rules, "minSizeIncrement", 0.1)
 
-        # Check 4: Validate size against broker dealing rules (no silent changes)
+        # Check 6: Validate size against broker dealing rules (no silent changes)
         effective_size, size_check, suggested_size = self._validate_size_detail(
             request.size,
             min_deal_size,
@@ -394,9 +467,10 @@ class RiskEngine:
                 effective_size=effective_size,
                 extra=extra,
                 suggested_size=suggested_size,
+                account_id=account_id,
             )
 
-        # Check 5: Max size policy (position vs working-order limit, per caller)
+        # Check 7: Max size policy (position vs working-order limit, per caller)
         if effective_size > size_policy_limit:
             setting = (
                 "CAP_MAX_WORKING_ORDER_SIZE"
@@ -412,7 +486,13 @@ class RiskEngine:
                     f"so {request.epic} cannot be traded under this limit."
                 )
             checks.append(RiskCheck(check=size_policy_label, passed=False, message=message))
-            return self._finish(request, checks, effective_size=effective_size, extra=extra)
+            return self._finish(
+                request,
+                checks,
+                effective_size=effective_size,
+                extra=extra,
+                account_id=account_id,
+            )
 
         checks.append(
             RiskCheck(
@@ -423,7 +503,6 @@ class RiskEngine:
         )
 
         # Extract snapshot for entry price estimate
-        snapshot = market_data.get("snapshot", {})
         estimated_entry = None
         if request.direction == Direction.BUY:
             estimated_entry = snapshot.get("offer")
@@ -435,11 +514,14 @@ class RiskEngine:
             checks,
             effective_size=effective_size,
             extra=extra,
+            account_id=account_id,
             estimated_entry=estimated_entry,
             estimated_risk_notes="Preview only; actual execution may differ based on market conditions.",
         )
 
-    async def preview_working_order(self, request: PreviewWorkingOrderRequest) -> PreviewResult:
+    async def preview_working_order(
+        self, request: PreviewWorkingOrderRequest, *, account_id: str | None = None
+    ) -> PreviewResult:
         """Preview a working order (similar to position preview)."""
         # Convert to position request for validation
         position_request = PreviewPositionRequest(
@@ -469,6 +551,8 @@ class RiskEngine:
             size_policy_limit=self.config.cap_max_working_order_size,
             size_policy_label="max_working_order_size",
             extra=extra,
+            account_id=account_id,
+            allow_closed_market=True,
         )
 
     def get_preview(self, preview_id: str) -> PreviewResult:
@@ -569,13 +653,16 @@ class RiskEngine:
         except (OSError, CapitalCLIError) as e:
             logger.warning(f"Could not store deal reference for preview {preview_id}: {e}")
 
-    def validate_execution_guards(self, *, confirm: bool, preview_id: str | None = None) -> None:
+    def validate_execution_guards(
+        self, *, confirm: bool, preview_id: str | None = None, account_id: str | None = None
+    ) -> None:
         """
         Validate execution guards before trade execution.
 
         Args:
             confirm: Explicit confirmation flag
             preview_id: Optional preview ID to validate
+            account_id: Active account; a preview created on another account is refused
 
         Raises:
             TradingDisabledError: If trading is disabled
@@ -608,6 +695,13 @@ class RiskEngine:
                     f"{listing}. Fix the cause and create a new preview.",
                     code=ErrorCode.PREVIEW_CHECKS_FAILED,
                     details={"failed_checks": failed},
+                )
+            if preview.account_id and account_id and preview.account_id != account_id:
+                raise PreviewError(
+                    f"Preview {preview_id} was created on account {preview.account_id}, "
+                    f"but the active account is {account_id}. "
+                    f"Switch back to account {preview.account_id} or create a new preview.",
+                    code=ErrorCode.PREVIEW_ACCOUNT_MISMATCH,
                 )
 
     def validate_mutation_guards(self, *, confirm: bool) -> None:

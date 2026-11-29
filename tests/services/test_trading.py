@@ -86,6 +86,7 @@ class _FakeRisk:
         limit_raises: Exception | None = None,
     ) -> None:
         self.guard_calls: list[dict[str, Any]] = []
+        self.guard_accounts: list[str | None] = []
         self.limit_calls: list[int] = []
         self.increment_calls = 0
         self.events: list[str] = []
@@ -96,8 +97,11 @@ class _FakeRisk:
         self._guard_raises = guard_raises
         self._limit_raises = limit_raises
 
-    def validate_execution_guards(self, *, confirm: bool, preview_id: str | None = None) -> None:
+    def validate_execution_guards(
+        self, *, confirm: bool, preview_id: str | None = None, account_id: str | None = None
+    ) -> None:
         self.guard_calls.append({"confirm": confirm, "preview_id": preview_id})
+        self.guard_accounts.append(account_id)
         self.events.append("guard")
         if self._guard_raises is not None:
             raise self._guard_raises
@@ -253,6 +257,7 @@ async def test_execute_position_happy_path(wired):
 
     # Sequence: guard -> open-positions fetch -> limit -> preview -> POST
     assert risk.guard_calls == [{"confirm": True, "preview_id": "PV1"}]
+    assert risk.guard_accounts == ["ACC1"]
     assert risk.limit_calls == [0]  # empty positions list from {"dealReference"...}
     assert client.calls[0] == ("GET", "/positions", {})
     post = client.calls[1]

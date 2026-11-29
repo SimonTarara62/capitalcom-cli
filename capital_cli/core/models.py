@@ -177,6 +177,7 @@ class PreviewResult(BaseModel):
         default=None,
         description="Nearest valid size when the size check failed only on the broker increment",
     )
+    account_id: str | None = Field(default=None, description="Account the preview was created on")
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     executed_at: datetime | None = Field(
         default=None, description="UTC time the preview was claimed for execution"

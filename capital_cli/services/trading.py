@@ -106,14 +106,14 @@ class TradingService:
         sm = get_session_manager()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
-        return await risk.preview_position(request)
+        return await risk.preview_position(request, account_id=sm.account_id)
 
     async def preview_working_order(self, request: PreviewWorkingOrderRequest) -> PreviewResult:
         """Validate a working order against risk policy (no order). Delegates to risk engine."""
         sm = get_session_manager()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
-        return await risk.preview_working_order(request)
+        return await risk.preview_working_order(request, account_id=sm.account_id)
 
     # ----- Execute (side effects, guarded) -----
 
@@ -129,7 +129,9 @@ class TradingService:
         client = get_client()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
-        risk.validate_execution_guards(confirm=confirm, preview_id=preview_id)
+        risk.validate_execution_guards(
+            confirm=confirm, preview_id=preview_id, account_id=sm.account_id
+        )
         # Enforce the max-open-positions safety limit (engine makes no HTTP calls).
         open_positions = (await client.get("/positions")).json().get("positions", [])
         risk.check_open_position_limit(len(open_positions))
@@ -165,7 +167,9 @@ class TradingService:
         sm = get_session_manager()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
-        risk.validate_execution_guards(confirm=confirm, preview_id=preview_id)
+        risk.validate_execution_guards(
+            confirm=confirm, preview_id=preview_id, account_id=sm.account_id
+        )
         normalized = risk.get_preview(preview_id).normalized_request
         body = build_broker_request(normalized, include_order_fields=True)
         data = await _submit_claimed_order(risk, preview_id, "/workingorders", body)
