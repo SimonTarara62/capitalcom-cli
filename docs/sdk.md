@@ -120,6 +120,20 @@ asyncio.run(main())
 Working orders follow the same shape with `PreviewWorkingOrderRequest` →
 `app.trading.preview_working_order(...)` → `app.trading.execute_working_order(preview_id, confirm=True)`.
 
+A preview is single-use by default. Calling `execute_position` or
+`execute_working_order` a second time with the same `preview_id` raises
+`PreviewError` with code `PREVIEW_ALREADY_USED`, without sending an order.
+After an execute, the engine's stored copy of the preview (in the state file /
+internal cache) carries `executed_at` (UTC time of the claim) and
+`deal_reference` (the `dealReference` the broker returned for the order; `None`
+until then). The `PreviewResult` object you received from `preview_position()` /
+`preview_working_order()` is not updated. Set `CAP_PREVIEW_REUSE=allow` to
+restore the old repeatable behaviour.
+
+In long-lived async hosts, note that state-file updates are synchronous and take a
+short lock: under contention from another process a call can block briefly (up
+to the 10 s lock timeout in the worst case).
+
 A `{"status": "TIMEOUT"}` confirmation is **ambiguous** — the order may have
 landed. There is no broker idempotency key, so never blindly re-run
 `execute_position` on a TIMEOUT; reconcile via `app.trading.list_positions()` /
@@ -166,6 +180,7 @@ policy.max_open_positions        # int — open-position cap
 policy.max_orders_per_day        # int — daily order counter ceiling
 policy.require_explicit_confirm  # bool — mutations need confirm=True
 policy.dry_run                   # bool — blocks all executions when true
+policy.preview_reuse             # str — "block" (default), "allow" or "ask" (CAP_PREVIEW_REUSE)
 ```
 
 The snapshot is read-only; it reflects the config, not live counters. The
@@ -181,7 +196,8 @@ relevant ones:
 - `PreviewPositionRequest`, `PreviewWorkingOrderRequest` — inputs to the preview
   methods.
 - `PreviewResult` — returned by the preview methods (`preview_id`, `checks`,
-  `all_checks_passed`, `estimated_entry`, `normalized_request`, `is_expired()`).
+  `all_checks_passed`, `estimated_entry`, `normalized_request`, `executed_at`,
+  `deal_reference`, `is_expired()`).
 - `RiskCheck` — a single named check (`check`, `passed`, `message`).
 - `Direction`, `WorkingOrderType`, `PriceResolution` — enums for request fields.
 - `PriceTick`, `OHLCBar`, `StreamAlert` — yielded by the streaming iterators.

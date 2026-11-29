@@ -78,6 +78,8 @@ pydantic-settings · websockets ≥12.
   keys + the safety layer. See [SECURITY.md](SECURITY.md#using-capctl-with-ai-agents--llms).
 - Trade execution is two-phase: always `trade preview-*` before
   `trade execute-*`. Never add a path that executes without a valid preview.
+  Previews are single-use by default (`CAP_PREVIEW_REUSE=block`); do not set
+  `CAP_PREVIEW_REUSE=allow` to make a test pass.
 - **A `{"status": "TIMEOUT"}` confirmation is ambiguous** — the order may have
   landed. There is no broker idempotency key, so never blindly re-run
   `execute-*`/`close`/`cancel`/`amend-*` on TIMEOUT. Reconcile first via

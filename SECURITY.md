@@ -46,7 +46,8 @@ What is achievable is **damage limitation**. Rely on these, in layers:
    trade at all, enforces per-trade and per-order size limits
    (`CAP_MAX_POSITION_SIZE`, `CAP_MAX_WORKING_ORDER_SIZE`), an open-position cap
    (`CAP_MAX_OPEN_POSITIONS`), a daily order counter (`CAP_MAX_ORDERS_PER_DAY`),
-   and a two-phase preview→confirm flow (`--yes`) for every mutation. Keep these
+   and a two-phase preview→confirm flow (`--yes`) for every mutation, with
+   previews single-use by default (`CAP_PREVIEW_REUSE=block`). Keep these
    tight when an agent has the shell.
 3. **At-rest hygiene.** Use the `CAP_*_CMD` credential-exec helpers (or an OS
    keyring) so plaintext secrets are not sitting in a `.env` on disk. This

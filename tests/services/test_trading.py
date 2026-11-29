@@ -6,6 +6,9 @@ Critical invariants (MOVE-NOT-REWRITE):
 - Each mutation: guard -> [limit] -> preview -> build -> HTTP -> increment ->
   confirm -> audit, with identical kwargs. A blocked guard makes NO HTTP call,
   NO increment, and NO audit.
+- Order executes claim the preview right before the POST and record the deal
+  reference right after it: guard -> [limit] -> claim -> POST -> record ->
+  increment. A blocked guard or limit makes NO claim.
 - audit_mutation now lives in the service module (SDK consumers get auditing).
 """
 
@@ -28,19 +31,27 @@ class _FakeResp:
 
 
 class _FakeClient:
-    def __init__(self, responses: dict[str, dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        responses: dict[str, dict[str, Any]] | None = None,
+        events: list[str] | None = None,
+    ) -> None:
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self._responses = responses or {}
+        # Shared with _FakeRisk so tests can assert the interleaved call order.
+        self._events = events if events is not None else []
 
     def _resp(self, path: str) -> _FakeResp:
         return _FakeResp(self._responses.get(path, {}))
 
     async def get(self, path: str, **kw: Any) -> _FakeResp:
         self.calls.append(("GET", path, kw))
+        self._events.append("GET")
         return self._resp(path)
 
     async def post(self, path: str, **kw: Any) -> _FakeResp:
         self.calls.append(("POST", path, kw))
+        self._events.append("POST")
         return self._resp(path)
 
     async def delete(self, path: str, **kw: Any) -> _FakeResp:
@@ -77,25 +88,45 @@ class _FakeRisk:
         self.guard_calls: list[dict[str, Any]] = []
         self.limit_calls: list[int] = []
         self.increment_calls = 0
+        self.events: list[str] = []
+        self.claimed: list[str] = []
+        self.released: list[str] = []
+        self.recorded: list[tuple[str, str | None]] = []
         self._normalized = normalized or {"epic": "GOLD", "direction": "BUY", "size": 1.0}
         self._guard_raises = guard_raises
         self._limit_raises = limit_raises
 
     def validate_execution_guards(self, *, confirm: bool, preview_id: str | None = None) -> None:
         self.guard_calls.append({"confirm": confirm, "preview_id": preview_id})
+        self.events.append("guard")
         if self._guard_raises is not None:
             raise self._guard_raises
 
     def check_open_position_limit(self, count: int) -> None:
         self.limit_calls.append(count)
+        self.events.append("limit")
         if self._limit_raises is not None:
             raise self._limit_raises
 
     def get_preview(self, preview_id: str) -> _FakePreview:
         return _FakePreview(self._normalized)
 
+    def claim_preview(self, preview_id: str) -> _FakePreview:
+        self.claimed.append(preview_id)
+        self.events.append("claim")
+        return _FakePreview(self._normalized)
+
+    def release_preview_claim(self, preview_id: str) -> None:
+        self.released.append(preview_id)
+        self.events.append("release")
+
+    def record_preview_execution(self, preview_id: str, deal_reference: str | None) -> None:
+        self.recorded.append((preview_id, deal_reference))
+        self.events.append("record")
+
     def increment_order_count(self) -> None:
         self.increment_calls += 1
+        self.events.append("increment")
 
 
 class _FakeConfig:
@@ -114,9 +145,9 @@ def wired(monkeypatch):
         risk: _FakeRisk | None = None,
         confirmation: dict[str, Any] | None = None,
     ):
-        client = _FakeClient(responses)
-        session = _FakeSession()
         risk = risk if risk is not None else _FakeRisk()
+        client = _FakeClient(responses, events=risk.events)
+        session = _FakeSession()
         config = _FakeConfig()
 
         async def fake_wait(deal_reference: str, timeout_s: float, **kw: Any) -> dict[str, Any]:
@@ -190,6 +221,7 @@ async def test_execute_position_blocked_without_confirm(wired):
     # Guard ran with confirm=False, but NO HTTP, NO increment, NO audit.
     assert risk.guard_calls == [{"confirm": False, "preview_id": "PV1"}]
     assert client.calls == []
+    assert risk.claimed == []
     assert risk.increment_calls == 0
     assert audited == []
 
@@ -205,6 +237,7 @@ async def test_execute_position_blocked_at_open_limit(wired):
     # Open positions were fetched and the limit was checked; no POST/increment/audit.
     assert client.calls == [("GET", "/positions", {})]
     assert risk.limit_calls == [1]
+    assert risk.claimed == []
     assert risk.increment_calls == 0
     assert audited == []
 
@@ -228,6 +261,10 @@ async def test_execute_position_happy_path(wired):
     assert post[2]["json"] == {"epic": "GOLD", "direction": "BUY", "size": 1.0}
     assert post[2]["rate_limit_type"] == "trading"
     assert risk.increment_calls == 1
+    assert risk.events == ["guard", "GET", "limit", "claim", "POST", "record", "increment"]
+    assert risk.claimed == ["PV1"]
+    assert risk.recorded == [("PV1", "o_x")]
+    assert risk.released == []
     assert confirmed == [("o_x", 30.0)]
     assert out["confirmation"] == {"status": "ACCEPTED"}
     assert out["active_account_id"] == "ACC1"
@@ -275,6 +312,9 @@ async def test_execute_working_order_happy_path(wired):
     assert post[2]["json"]["type"] == "LIMIT"
     assert post[2]["json"]["level"] == 1900.0
     assert risk.increment_calls == 1
+    assert risk.events == ["guard", "claim", "POST", "record", "increment"]
+    assert risk.claimed == ["PV2"]
+    assert risk.recorded == [("PV2", "o_y")]
     assert audited[0]["command"] == "execute-order"
     assert audited[0]["deal_reference"] == "o_y"
 
@@ -286,6 +326,7 @@ async def test_execute_working_order_blocked_without_confirm(wired):
     with pytest.raises(ConfirmRequiredError):
         await TradingService().execute_working_order("PV2", confirm=False)
     assert client.calls == []
+    assert risk.claimed == []
     assert risk.increment_calls == 0
     assert audited == []
 

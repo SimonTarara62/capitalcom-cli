@@ -112,3 +112,28 @@ def test_doctor_bad_creds_json_structured_nonzero(runner, mock_doctor_bad_creds)
     assert payload["credentials_ok"] is False
     assert payload["env"] == "demo"
     assert "Traceback" not in result.stdout
+
+
+def test_doctor_json_preview_reuse_default_block(runner, mock_doctor_ok, monkeypatch):
+    from capital_cli.core.config import reset_config
+
+    monkeypatch.delenv("CAP_PREVIEW_REUSE", raising=False)
+    reset_config()
+    payload = json.loads(runner.invoke(app, ["--json", "doctor"]).stdout)
+    assert payload["preview_reuse"] == "block"
+    keys = list(payload)
+    assert keys.index("preview_reuse") == keys.index("dry_run") + 1
+
+
+def test_doctor_json_preview_reuse_allow(runner, mock_doctor_ok, monkeypatch):
+    from capital_cli.core.config import reset_config
+
+    monkeypatch.setenv("CAP_PREVIEW_REUSE", "allow")
+    reset_config()
+    payload = json.loads(runner.invoke(app, ["--json", "doctor"]).stdout)
+    assert payload["preview_reuse"] == "allow"
+
+
+def test_doctor_human_shows_preview_reuse(runner, mock_doctor_ok):
+    result = runner.invoke(app, ["doctor"])
+    assert "preview_reuse" in result.stdout

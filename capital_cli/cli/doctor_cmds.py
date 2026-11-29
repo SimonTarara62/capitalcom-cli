@@ -34,6 +34,7 @@ async def _probe() -> dict[str, Any]:
         "allow_trading": config.cap_allow_trading,
         "allowed_epics": config.allowed_epics_list,
         "dry_run": config.cap_dry_run,
+        "preview_reuse": config.cap_preview_reuse.value,
         "max_orders_per_day": config.cap_max_orders_per_day,
         "orders_used_today": used,
         "orders_remaining_today": remaining,

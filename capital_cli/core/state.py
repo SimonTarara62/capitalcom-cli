@@ -4,6 +4,10 @@ A single-shot CLI process cannot keep the preview cache or the daily order
 counter in memory the way a long-lived server can, so both are stored in a
 small JSON file (default: ~/.config/capital-cli/state.json; override with
 the CAPCTL_STATE_FILE environment variable).
+
+Every read-modify-write runs under a portable cross-process lock file
+(``<state path>.lock``, created with ``O_CREAT | O_EXCL``), so a preview can
+be claimed for execution exactly once even across concurrent processes.
 """
 
 from __future__ import annotations
@@ -11,10 +15,21 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import time
+import uuid
+from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic import TypeAdapter
+
+from .errors import CapitalCLIError, ErrorCode
 from .models import PreviewResult
+
+_LOCK_STALE_S = 5.0
+_LOCK_TIMEOUT_S = 10.0
+_LOCK_POLL_S = 0.01
 
 
 def _default_state_path() -> Path:
@@ -29,6 +44,41 @@ class StateStore:
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or _default_state_path()
+
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Hold the cross-process state lock (not re-entrant).
+
+        Fails closed with INTERNAL_ERROR if the lock cannot be taken within
+        ``_LOCK_TIMEOUT_S``. A lock older than ``_LOCK_STALE_S`` is treated as
+        left behind by a crashed process and taken over (see ``_break_stale_lock``).
+        """
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock = self.path.with_name(self.path.name + ".lock")
+        token = f"{os.getpid()}-{uuid.uuid4().hex}"
+        deadline = time.monotonic() + _LOCK_TIMEOUT_S
+        while True:
+            if _try_create(lock, token):
+                break
+            # The deadline applies whatever the reason the lock is unavailable,
+            # including a stale lock that cannot be deleted.
+            progressed = _break_stale_lock(lock)
+            if time.monotonic() >= deadline:
+                raise CapitalCLIError(
+                    ErrorCode.INTERNAL_ERROR,
+                    f"State file is locked: {lock}. "
+                    "Remove it if no other capctl process is running.",
+                )
+            if not progressed:
+                time.sleep(_LOCK_POLL_S)
+        try:
+            yield
+        finally:
+            # Only remove the lock if it is still ours: if it was taken over as
+            # stale, it now belongs to another holder.
+            with contextlib.suppress(OSError):
+                if lock.read_text() == token:
+                    lock.unlink()
 
     def _read(self) -> dict[str, Any]:
         try:
@@ -47,23 +97,58 @@ class StateStore:
     # ----- previews -----
 
     def save_preview(self, preview: PreviewResult) -> None:
-        data = self._read()
-        previews = data.setdefault("previews", {})
-        previews[preview.preview_id] = json.loads(preview.model_dump_json())
-        self._write(data)
+        with self._locked():
+            data = self._read()
+            previews = data.setdefault("previews", {})
+            previews[preview.preview_id] = json.loads(preview.model_dump_json())
+            self._write(data)
 
     def load_preview(self, preview_id: str) -> PreviewResult | None:
-        raw = self._read().get("previews", {}).get(preview_id)
-        if raw is None:
-            return None
-        try:
-            return PreviewResult.model_validate(raw)
-        except Exception:  # noqa: BLE001 - corrupt entry is equivalent to missing
-            return None
+        return _parse_preview(self._read().get("previews", {}).get(preview_id))
 
     def delete_preview(self, preview_id: str) -> None:
-        data = self._read()
-        if data.get("previews", {}).pop(preview_id, None) is not None:
+        with self._locked():
+            data = self._read()
+            if data.get("previews", {}).pop(preview_id, None) is not None:
+                self._write(data)
+
+    def claim_preview(self, preview: PreviewResult, executed_at: datetime) -> PreviewResult | None:
+        """Atomically mark a preview as executed; at most one caller wins.
+
+        Returns ``None`` when this call won the claim (the stored record, or
+        ``preview`` itself if none is stored, now carries ``executed_at``).
+        Returns the stored record when it was already claimed. A corrupt
+        stored record that still carries ``executed_at`` is refused too (fail
+        closed), with a refusal record rebuilt from ``preview``.
+        """
+        with self._locked():
+            data = self._read()
+            previews = data.setdefault("previews", {})
+            raw = previews.get(preview.preview_id)
+            stored = _parse_preview(raw)
+            if stored is not None and stored.executed_at is not None:
+                return stored
+            if stored is None and isinstance(raw, dict) and raw.get("executed_at"):
+                return _refusal_from_corrupt(preview, raw, executed_at)
+            claimed = (stored or preview).model_copy(update={"executed_at": executed_at})
+            previews[preview.preview_id] = json.loads(claimed.model_dump_json())
+            self._write(data)
+            return None
+
+    def release_preview_claim(self, preview_id: str) -> None:
+        """Clear a claim (the broker definitely did not accept the order)."""
+        self._update_preview_record(preview_id, executed_at=None, deal_reference=None)
+
+    def set_preview_deal_reference(self, preview_id: str, deal_reference: str) -> None:
+        self._update_preview_record(preview_id, deal_reference=deal_reference)
+
+    def _update_preview_record(self, preview_id: str, **fields: Any) -> None:
+        with self._locked():
+            data = self._read()
+            record = data.get("previews", {}).get(preview_id)
+            if not isinstance(record, dict):
+                return
+            record.update(fields)
             self._write(data)
 
     # ----- daily order counter -----
@@ -73,22 +158,24 @@ class StateStore:
         return counter.get("count", 0) if counter.get("date") == date else 0
 
     def increment_order_count(self, date: str) -> None:
-        data = self._read()
-        counter = data.get("order_counter", {})
-        count = counter.get("count", 0) if counter.get("date") == date else 0
-        data["order_counter"] = {"date": date, "count": count + 1}
-        self._write(data)
+        with self._locked():
+            data = self._read()
+            counter = data.get("order_counter", {})
+            count = counter.get("count", 0) if counter.get("date") == date else 0
+            data["order_counter"] = {"date": date, "count": count + 1}
+            self._write(data)
 
     # ----- session tokens (issue #10) -----
 
     def save_session(self, *, env: str, cst: str, x_security_token: str,
                      last_used_at: str, account_id: str | None) -> None:
-        data = self._read()
-        data["session"] = {
-            "env": env, "cst": cst, "x_security_token": x_security_token,
-            "last_used_at": last_used_at, "account_id": account_id,
-        }
-        self._write(data)
+        with self._locked():
+            data = self._read()
+            data["session"] = {
+                "env": env, "cst": cst, "x_security_token": x_security_token,
+                "last_used_at": last_used_at, "account_id": account_id,
+            }
+            self._write(data)
 
     def load_session(self, env: str) -> dict[str, Any] | None:
         sess = self._read().get("session")
@@ -99,9 +186,96 @@ class StateStore:
         return sess
 
     def clear_session(self) -> None:
-        data = self._read()
-        if data.pop("session", None) is not None:
-            self._write(data)
+        with self._locked():
+            data = self._read()
+            if data.pop("session", None) is not None:
+                self._write(data)
+
+
+def _parse_preview(raw: Any) -> PreviewResult | None:
+    if raw is None:
+        return None
+    try:
+        return PreviewResult.model_validate(raw)
+    except Exception:  # noqa: BLE001 - corrupt entry is equivalent to missing
+        return None
+
+
+def _refusal_from_corrupt(
+    preview: PreviewResult, raw: dict[str, Any], executed_at: datetime
+) -> PreviewResult:
+    try:
+        when = TypeAdapter(datetime).validate_python(raw["executed_at"])
+    except Exception:  # noqa: BLE001 - unparseable time: fall back to the claim time
+        when = executed_at
+    ref = raw.get("deal_reference")
+    return preview.model_copy(
+        update={"executed_at": when, "deal_reference": ref if isinstance(ref, str) else None}
+    )
+
+
+def _try_create(path: Path, content: str = "") -> bool:
+    """Atomically create ``path`` holding ``content``; False if it already exists."""
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    except PermissionError:
+        # Windows raises PermissionError for a file that is pending deletion;
+        # anything else (e.g. an unwritable directory) is a real error.
+        if path.exists():
+            return False
+        raise
+    try:
+        os.write(fd, content.encode())
+    except BaseException:
+        os.close(fd)
+        with contextlib.suppress(OSError):
+            path.unlink()
+        raise
+    os.close(fd)
+    return True
+
+
+def _is_stale(path: Path) -> bool:
+    try:
+        return time.time() - path.stat().st_mtime > _LOCK_STALE_S
+    except OSError:  # vanished (or unreadable) -- not ours to remove
+        return False
+
+
+def _remove(path: Path) -> bool:
+    """Delete ``path``; True if it is gone (already-missing counts as gone)."""
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return True
+    except OSError:  # e.g. owned by another user, immutable, or held open
+        return False
+    return True
+
+
+def _break_stale_lock(lock: Path) -> bool:
+    """Remove ``lock`` if stale; True only if a stale file was actually removed.
+
+    Removal happens only while holding a secondary ``<lock>.break`` file
+    (also O_EXCL), and staleness is re-checked under it. This closes the
+    classic race where two waiters both see a stale lock, one replaces it
+    with a fresh lock, and the other then deletes that fresh lock: the
+    second breaker re-checks under ``.break`` and sees a fresh lock.
+    """
+    if not _is_stale(lock):
+        return False
+    breaker = lock.with_name(lock.name + ".break")
+    if not _try_create(breaker):
+        # Someone else is breaking. Only clear the breaker itself if it was
+        # left behind by a process that crashed mid-takeover.
+        return _is_stale(breaker) and _remove(breaker)
+    try:
+        return _is_stale(lock) and _remove(lock)
+    finally:
+        with contextlib.suppress(OSError):
+            breaker.unlink()
 
 
 _state_store: StateStore | None = None

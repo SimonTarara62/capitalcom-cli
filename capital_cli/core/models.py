@@ -174,6 +174,12 @@ class PreviewResult(BaseModel):
     estimated_entry: float | None = Field(default=None, description="Estimated entry price")
     estimated_risk_notes: str | None = Field(default=None, description="Risk estimation notes")
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    executed_at: datetime | None = Field(
+        default=None, description="UTC time the preview was claimed for execution"
+    )
+    deal_reference: str | None = Field(
+        default=None, description="Broker deal reference once the order was accepted"
+    )
 
     def is_expired(self, ttl_seconds: int = 120) -> bool:
         """Check if preview has expired (2 minutes default)."""

@@ -6,10 +6,16 @@ Typer/Rich/output here.
 
 MOVE-NOT-REWRITE: every mutation reproduces the exact CLI sequence —
 execution guards, the open-position-limit check (execute-position only),
-preview lookup, broker-request build, the HTTP call with the same
-``rate_limit_type``, ``increment_order_count``, the confirmation wait, the
-``active_account_id`` annotation, and the ``audit_mutation`` call — MINUS the
-presentation-only ``warn_if_live`` banner, which stays in the CLI command.
+preview lookup, broker-request build, the single-use preview claim (order
+executes only), the HTTP call with the same ``rate_limit_type``, recording the
+deal reference on the claimed preview, ``increment_order_count``, the
+confirmation wait, the ``active_account_id`` annotation, and the
+``audit_mutation`` call — MINUS the presentation-only ``warn_if_live`` banner,
+which stays in the CLI command.
+
+The claim is released only when the broker definitely did not accept the order
+(``order_definitely_not_accepted``); any other failure, including cancellation,
+keeps it so the same preview cannot submit a second order.
 
 ``audit_mutation`` moves INTO the service because the audit line is a
 side-effect of the mutation: SDK consumers get the same audit logging the CLI
@@ -28,13 +34,36 @@ from capital_cli.core.models import (
     PreviewResult,
     PreviewWorkingOrderRequest,
 )
-from capital_cli.core.risk import get_risk_engine
+from capital_cli.core.risk import RiskEngine, get_risk_engine, order_definitely_not_accepted
 from capital_cli.core.session import get_session_manager
 from capital_cli.services.confirmations import (
     build_broker_request,
     mutation_status,
     wait_for_confirmation,
 )
+
+
+async def _submit_claimed_order(
+    risk: RiskEngine, preview_id: str, path: str, body: dict[str, Any]
+) -> dict[str, Any]:
+    """Claim the preview, POST the order, then record its deal reference.
+
+    Between a successful claim and the POST outcome nothing releases the claim
+    except a failure that certainly did not reach the broker. ``BaseException``
+    is caught so a cancelled task keeps the claim; the error always propagates.
+    """
+    client = get_client()
+    risk.claim_preview(preview_id)
+    try:
+        data: dict[str, Any] = (
+            await client.post(path, json=body, rate_limit_type="trading")
+        ).json()
+    except BaseException as exc:
+        if order_definitely_not_accepted(exc):
+            risk.release_preview_claim(preview_id)
+        raise
+    risk.record_preview_execution(preview_id, data.get("dealReference"))
+    return data
 
 
 def _apply_limit(rows: list[Any], limit: int | None) -> list[Any]:
@@ -93,8 +122,8 @@ class TradingService:
     ) -> dict[str, Any]:
         """Execute a previewed position (SIDE EFFECT).
 
-        Sequence: guard -> open-position-limit -> preview -> build -> POST
-        /positions -> increment -> confirm -> audit.
+        Sequence: guard -> open-position-limit -> preview -> build -> claim ->
+        POST /positions -> record -> increment -> confirm -> audit.
         """
         sm = get_session_manager()
         client = get_client()
@@ -106,7 +135,7 @@ class TradingService:
         risk.check_open_position_limit(len(open_positions))
         normalized = risk.get_preview(preview_id).normalized_request
         body = build_broker_request(normalized, include_order_fields=False)
-        data = (await client.post("/positions", json=body, rate_limit_type="trading")).json()
+        data = await _submit_claimed_order(risk, preview_id, "/positions", body)
         risk.increment_order_count()
         if wait and "dealReference" in data:
             data["confirmation"] = await wait_for_confirmation(
@@ -130,19 +159,16 @@ class TradingService:
     ) -> dict[str, Any]:
         """Execute a previewed working order (SIDE EFFECT).
 
-        Sequence: guard -> preview -> build -> POST /workingorders -> increment
-        -> confirm -> audit.
+        Sequence: guard -> preview -> build -> claim -> POST /workingorders ->
+        record -> increment -> confirm -> audit.
         """
         sm = get_session_manager()
-        client = get_client()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
         risk.validate_execution_guards(confirm=confirm, preview_id=preview_id)
         normalized = risk.get_preview(preview_id).normalized_request
         body = build_broker_request(normalized, include_order_fields=True)
-        data = (
-            await client.post("/workingorders", json=body, rate_limit_type="trading")
-        ).json()
+        data = await _submit_claimed_order(risk, preview_id, "/workingorders", body)
         risk.increment_order_count()
         if wait and "dealReference" in data:
             data["confirmation"] = await wait_for_confirmation(
