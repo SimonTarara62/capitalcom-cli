@@ -298,6 +298,37 @@ def test_amend_position_no_fields_is_usage_error(runner, mock_trade, monkeypatch
     mock_trade.put.assert_not_awaited()
 
 
+def test_amend_position_remove_stop_flag_reaches_service(runner, mock_trade, monkeypatch):
+    _arm_execution(monkeypatch)
+    mock_trade.put.return_value.json.return_value = {"dealReference": "o_a"}
+    result = runner.invoke(
+        app, ["trade", "amend-position", "D1", "--remove-stop", "--yes", "--no-wait"]
+    )
+    assert result.exit_code == 0
+    mock_trade.put.assert_awaited_once()
+    assert mock_trade.put.await_args.kwargs["json"] == {}
+
+
+def test_amend_position_remove_stop_with_stop_level_is_exit_2(runner, mock_trade, monkeypatch):
+    _arm_execution(monkeypatch)
+    result = runner.invoke(
+        app,
+        ["trade", "amend-position", "D1", "--remove-stop", "--stop-level", "5", "--yes"],
+    )
+    assert result.exit_code == 2
+    mock_trade.put.assert_not_awaited()
+
+
+def test_amend_order_remove_profit_with_profit_level_is_exit_2(runner, mock_trade, monkeypatch):
+    _arm_execution(monkeypatch)
+    result = runner.invoke(
+        app,
+        ["trade", "amend-order", "D2", "--remove-profit", "--profit-level", "5", "--yes"],
+    )
+    assert result.exit_code == 2
+    mock_trade.put.assert_not_awaited()
+
+
 def test_amend_position_with_yes(runner, mock_trade, monkeypatch):
     _arm_execution(monkeypatch)
     mock_trade.put.return_value.json.return_value = {"dealReference": "o_a"}
@@ -322,6 +353,14 @@ def test_amend_position_with_yes(runner, mock_trade, monkeypatch):
 
 def test_amend_order_with_yes(runner, mock_trade, monkeypatch):
     _arm_execution(monkeypatch)
+    # The order is read from the list first; the amend then keeps its stop.
+    listing = MagicMock()
+    listing.json = MagicMock(
+        return_value={
+            "workingOrders": [{"workingOrderData": {"dealId": "D2", "orderLevel": 2200.0}}]
+        }
+    )
+    mock_trade.get = AsyncMock(return_value=listing)
     mock_trade.put.return_value.json.return_value = {"dealReference": "o_b"}
     result = runner.invoke(
         app,

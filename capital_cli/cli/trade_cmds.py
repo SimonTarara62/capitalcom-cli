@@ -412,6 +412,8 @@ def amend_position(
     trailing_stop: bool | None = typer.Option(
         None, "--trailing-stop/--no-trailing-stop", help="Toggle trailing stop."
     ),
+    remove_stop: bool = typer.Option(False, "--remove-stop", help="Remove the stop."),
+    remove_profit: bool = typer.Option(False, "--remove-profit", help="Remove the take-profit."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Confirm the amendment."),
     wait: bool = typer.Option(True, "--wait/--no-wait", help="Wait for broker confirmation."),
     timeout: float = typer.Option(15.0, "--timeout"),
@@ -431,13 +433,19 @@ def amend_position(
         body["guaranteedStop"] = guaranteed_stop
     if trailing_stop is not None:
         body["trailingStop"] = trailing_stop
-    if not body:
+    if not body and not (remove_stop or remove_profit):
         raise typer.BadParameter("Provide at least one stop/profit option to amend.")
 
     async def _do() -> dict[str, Any]:
         warn_if_live(out)
         return await TradingService().amend_position(
-            deal_id, body=body, confirm=yes, wait=wait, timeout_s=timeout
+            deal_id,
+            body=body,
+            confirm=yes,
+            wait=wait,
+            timeout_s=timeout,
+            remove_stop=remove_stop,
+            remove_profit=remove_profit,
         )
 
     out.record(run(out, _do, label="trade amend-position"), title="Amend position")
@@ -453,6 +461,8 @@ def amend_order(
     stop_distance: float | None = typer.Option(None, "--stop-distance"),
     profit_level: float | None = typer.Option(None, "--profit-level"),
     profit_distance: float | None = typer.Option(None, "--profit-distance"),
+    remove_stop: bool = typer.Option(False, "--remove-stop", help="Remove the stop."),
+    remove_profit: bool = typer.Option(False, "--remove-profit", help="Remove the take-profit."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Confirm the amendment."),
     wait: bool = typer.Option(True, "--wait/--no-wait", help="Wait for broker confirmation."),
     timeout: float = typer.Option(15.0, "--timeout"),
@@ -472,7 +482,7 @@ def amend_order(
     ]:
         if value is not None:
             body[key] = value
-    if not body:
+    if not body and not (remove_stop or remove_profit):
         raise typer.BadParameter(
             "Provide at least one field to amend (level, good-till, stop/profit)."
         )
@@ -480,7 +490,13 @@ def amend_order(
     async def _do() -> dict[str, Any]:
         warn_if_live(out)
         return await TradingService().amend_order(
-            deal_id, body=body, confirm=yes, wait=wait, timeout_s=timeout
+            deal_id,
+            body=body,
+            confirm=yes,
+            wait=wait,
+            timeout_s=timeout,
+            remove_stop=remove_stop,
+            remove_profit=remove_profit,
         )
 
     out.record(run(out, _do, label="trade amend-order"), title="Amend order")

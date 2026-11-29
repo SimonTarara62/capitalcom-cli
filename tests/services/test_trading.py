@@ -177,9 +177,7 @@ def wired(monkeypatch):
 
 async def test_list_positions_limit(wired):
     wire, _, _ = wired
-    client, session, _ = wire(
-        responses={"/positions": {"positions": [{"i": i} for i in range(5)]}}
-    )
+    client, session, _ = wire(responses={"/positions": {"positions": [{"i": i} for i in range(5)]}})
     out = await TradingService().list_positions(limit=2)
     assert session.logged_in == 1
     assert client.calls[0] == ("GET", "/positions", {})
@@ -188,9 +186,7 @@ async def test_list_positions_limit(wired):
 
 async def test_list_positions_no_limit(wired):
     wire, _, _ = wired
-    client, _, _ = wire(
-        responses={"/positions": {"positions": [{"i": i} for i in range(5)]}}
-    )
+    client, _, _ = wire(responses={"/positions": {"positions": [{"i": i} for i in range(5)]}})
     out = await TradingService().list_positions()
     assert len(out["positions"]) == 5
 
@@ -233,9 +229,7 @@ async def test_execute_position_blocked_without_confirm(wired):
 async def test_execute_position_blocked_at_open_limit(wired):
     wire, audited, _ = wired
     risk = _FakeRisk(limit_raises=RiskLimitError("limit reached"))
-    client, _, _ = wire(
-        risk=risk, responses={"/positions": {"positions": [{"position": {}}]}}
-    )
+    client, _, _ = wire(risk=risk, responses={"/positions": {"positions": [{"position": {}}]}})
     with pytest.raises(RiskLimitError):
         await TradingService().execute_position("PV1", confirm=True)
     # Open positions were fetched and the limit was checked; no POST/increment/audit.
@@ -393,7 +387,7 @@ async def test_amend_position_happy_path(wired):
     risk = _FakeRisk()
     client, _, _ = wire(risk=risk, responses={"/positions/D1": {"dealReference": "o_a"}})
     await TradingService().amend_position("D1", body={"stopLevel": 100.0}, confirm=True)
-    put = client.calls[0]
+    put = client.calls[-1]
     assert put[0] == "PUT"
     assert put[1] == "/positions/D1"
     assert put[2]["json"] == {"stopLevel": 100.0}
@@ -403,9 +397,15 @@ async def test_amend_position_happy_path(wired):
 async def test_amend_order_happy_path(wired):
     wire, audited, _ = wired
     risk = _FakeRisk()
-    client, _, _ = wire(risk=risk, responses={"/workingorders/D2": {"dealReference": "o_b"}})
+    client, _, _ = wire(
+        risk=risk,
+        responses={
+            "/workingorders/D2": {"dealReference": "o_b"},
+            "/workingorders": {"workingOrders": [{"workingOrderData": {"dealId": "D2"}}]},
+        },
+    )
     await TradingService().amend_order("D2", body={"level": 2300.0}, confirm=True)
-    put = client.calls[0]
+    put = client.calls[-1]
     assert put[0] == "PUT"
     assert put[1] == "/workingorders/D2"
     assert put[2]["json"] == {"level": 2300.0}
@@ -420,3 +420,270 @@ async def test_amend_position_blocked_without_confirm(wired):
         await TradingService().amend_position("D1", body={"stopLevel": 100.0}, confirm=False)
     assert client.calls == []
     assert audited == []
+
+
+# ----- amend: keep what the caller did not mention -----
+
+from capital_cli.core.errors import CapitalCLIError, ErrorCode  # noqa: E402
+from capital_cli.services.trading import merge_amend_body  # noqa: E402
+
+
+def _m(current, body, remove_stop=False, remove_profit=False, close_price=None):
+    return merge_amend_body(
+        current,
+        body,
+        remove_stop=remove_stop,
+        remove_profit=remove_profit,
+        close_price=close_price,
+    )
+
+
+POS = {"stopLevel": 90.0, "profitLevel": 120.0, "guaranteedStop": False, "trailingStop": False}
+
+
+def test_merge_stop_changed_keeps_profit():
+    assert _m(POS, {"stopLevel": 95.0}) == {"stopLevel": 95.0, "profitLevel": 120.0}
+
+
+def test_merge_profit_changed_keeps_stop():
+    assert _m(POS, {"profitLevel": 130.0}) == {"stopLevel": 90.0, "profitLevel": 130.0}
+
+
+def test_merge_nothing_current_invents_nothing():
+    assert _m({}, {"stopLevel": 95.0}) == {"stopLevel": 95.0}
+    assert _m({"guaranteedStop": False}, {"profitLevel": 1.0}) == {"profitLevel": 1.0}
+
+
+def test_merge_remove_stop_keeps_profit():
+    assert _m(POS, {}, remove_stop=True) == {"profitLevel": 120.0}
+
+
+def test_merge_remove_both_is_empty():
+    assert _m(POS, {}, remove_stop=True, remove_profit=True) == {}
+
+
+def test_merge_remove_profit_keeps_stop():
+    assert _m(POS, {}, remove_profit=True) == {"stopLevel": 90.0}
+
+
+def test_merge_remove_stop_drops_guaranteed_and_trailing():
+    cur = {"stopLevel": 90.0, "guaranteedStop": True, "trailingStop": True}
+    assert _m(cur, {}, remove_stop=True, close_price=100.0) == {}
+
+
+def test_merge_trailing_untouched_sends_distance():
+    cur = {"stopLevel": 90.0, "trailingStop": True}
+    assert _m(cur, {"profitLevel": 130.0}, close_price=100.25) == {
+        "trailingStop": True,
+        "stopDistance": 10.25,
+        "profitLevel": 130.0,
+    }
+
+
+def test_merge_trailing_untouched_without_close_price_sends_level():
+    cur = {"stopLevel": 90.0, "trailingStop": True}
+    assert _m(cur, {"profitLevel": 130.0}) == {"stopLevel": 90.0, "profitLevel": 130.0}
+
+
+def test_merge_trailing_current_stop_level_given_no_trailing_flag():
+    cur = {"stopLevel": 90.0, "trailingStop": True}
+    assert _m(cur, {"stopLevel": 92.0}, close_price=100.0) == {"stopLevel": 92.0}
+
+
+def test_merge_trailing_current_stop_distance_given_carries_trailing():
+    cur = {"stopLevel": 90.0, "trailingStop": True}
+    assert _m(cur, {"stopDistance": 5.0}, close_price=100.0) == {
+        "stopDistance": 5.0,
+        "trailingStop": True,
+    }
+
+
+def test_merge_guaranteed_carried_and_caller_wins():
+    cur = {"stopLevel": 90.0, "guaranteedStop": True}
+    assert _m(cur, {"profitLevel": 5.0}) == {
+        "stopLevel": 90.0,
+        "guaranteedStop": True,
+        "profitLevel": 5.0,
+    }
+    assert _m(cur, {"stopLevel": 91.0, "guaranteedStop": False}) == {
+        "stopLevel": 91.0,
+        "guaranteedStop": False,
+    }
+    assert _m(cur, {"stopLevel": 91.0}) == {"stopLevel": 91.0, "guaranteedStop": True}
+
+
+def test_merge_none_values_ignored():
+    assert _m(POS, {"stopLevel": None, "profitLevel": 130.0}) == {
+        "stopLevel": 90.0,
+        "profitLevel": 130.0,
+    }
+
+
+ORD = {
+    "orderLevel": 50.0,
+    "timeInForce": "GOOD_TILL_DATE",
+    "goodTillDate": "2026-12-02T13:00:33.000",
+    "goodTillDateUTC": "2026-12-02T11:00:33.000",
+    "stopLevel": 40.0,
+    "profitLevel": 70.0,
+    "guaranteedStop": False,
+    "trailingStop": False,
+}
+
+
+def test_merge_order_level_only_keeps_everything():
+    assert _m(ORD, {"level": 55.0}) == {
+        "level": 55.0,
+        "goodTillDate": "2026-12-02T11:00:33",
+        "stopLevel": 40.0,
+        "profitLevel": 70.0,
+    }
+
+
+def test_merge_order_no_level_change_keeps_level():
+    assert _m(ORD, {"stopLevel": 41.0})["level"] == 50.0
+
+
+def test_merge_order_caller_expiry_wins():
+    assert _m(ORD, {"goodTillDate": "2027-01-01T00:00:00"})["goodTillDate"] == (
+        "2027-01-01T00:00:00"
+    )
+
+
+def test_merge_order_no_expiry_when_not_gtd():
+    cur = dict(ORD, timeInForce="GOOD_TILL_CANCELLED")
+    assert "goodTillDate" not in _m(cur, {"level": 55.0})
+
+
+def test_merge_position_never_sends_level():
+    assert "level" not in _m({"level": 100.0, "stopLevel": 90.0}, {"profitLevel": 1.0})
+
+
+_POSITION = {
+    "position": {"dealId": "D1", "direction": "BUY", **POS},
+    "market": {"bid": 100.0, "offer": 101.0},
+}
+
+
+async def test_amend_position_merges_and_reports_request(wired):
+    wire, audited, _ = wired
+    risk = _FakeRisk()
+    client, _, _ = wire(
+        risk=risk,
+        responses={"/positions/D1": dict(_POSITION, dealReference="o_a")},
+    )
+    out = await TradingService().amend_position(
+        "D1", body={"profitLevel": 130.0}, confirm=True, wait=False
+    )
+    assert [c[0] for c in client.calls] == ["GET", "PUT"]
+    assert risk.events.index("guard") < risk.events.index("GET")
+    assert client.calls[1][2]["json"] == {"stopLevel": 90.0, "profitLevel": 130.0}
+    assert out["amend_request"] == {"stopLevel": 90.0, "profitLevel": 130.0}
+
+
+async def test_amend_position_trading_disabled_makes_no_http(wired):
+    wire, audited, _ = wired
+    client, _, _ = wire(risk=_FakeRisk(guard_raises=ConfirmRequiredError()))
+    with pytest.raises(ConfirmRequiredError):
+        await TradingService().amend_position("D1", body={"profitLevel": 1.0}, confirm=False)
+    assert client.calls == []
+
+
+async def test_amend_position_sell_uses_offer_for_trailing(wired):
+    wire, _, _ = wired
+    pos = {
+        "position": {
+            "dealId": "D1",
+            "direction": "SELL",
+            "stopLevel": 110.0,
+            "trailingStop": True,
+        },
+        "market": {"bid": 100.0, "offer": 101.0},
+    }
+    client, _, _ = wire(responses={"/positions/D1": dict(pos, dealReference="o")})
+    await TradingService().amend_position(
+        "D1", body={"profitLevel": 50.0}, confirm=True, wait=False
+    )
+    assert client.calls[1][2]["json"] == {
+        "trailingStop": True,
+        "stopDistance": 9.0,
+        "profitLevel": 50.0,
+    }
+
+
+async def test_amend_position_remove_stop(wired):
+    wire, _, _ = wired
+    client, _, _ = wire(responses={"/positions/D1": dict(_POSITION, dealReference="o")})
+    out = await TradingService().amend_position(
+        "D1", body={}, confirm=True, wait=False, remove_stop=True
+    )
+    assert client.calls[1][2]["json"] == {"profitLevel": 120.0}
+    assert out["amend_request"] == {"profitLevel": 120.0}
+
+
+async def test_amend_nothing_to_amend(wired):
+    wire, _, _ = wired
+    client, _, _ = wire()
+    with pytest.raises(CapitalCLIError) as ei:
+        await TradingService().amend_position("D1", body={"stopLevel": None}, confirm=True)
+    assert ei.value.code == ErrorCode.INVALID_REQUEST
+    assert ei.value.message == (
+        "Nothing to amend: give at least one field to change, or remove the stop or take-profit."
+    )
+    assert client.calls == []
+
+
+@pytest.mark.parametrize("method", ["amend_position", "amend_order"])
+async def test_amend_remove_conflicts(wired, method):
+    wire, _, _ = wired
+    client, _, _ = wire()
+    svc = getattr(TradingService(), method)
+    with pytest.raises(CapitalCLIError) as ei:
+        await svc("D1", body={"stopDistance": 3.0}, confirm=True, remove_stop=True)
+    assert ei.value.code == ErrorCode.INVALID_REQUEST
+    assert ei.value.message == (
+        "remove_stop cannot be combined with a new stop (stopLevel, stopDistance or stopAmount)."
+    )
+    with pytest.raises(CapitalCLIError) as ei:
+        await svc("D1", body={"profitAmount": 3.0}, confirm=True, remove_profit=True)
+    assert ei.value.message == (
+        "remove_profit cannot be combined with a new take-profit "
+        "(profitLevel, profitDistance or profitAmount)."
+    )
+    assert client.calls == []
+
+
+async def test_amend_order_merges_from_list(wired):
+    wire, _, _ = wired
+    listing = {
+        "workingOrders": [
+            {"workingOrderData": {"dealId": "OTHER", "orderLevel": 1.0}},
+            {"workingOrderData": dict(ORD, dealId="D2")},
+        ]
+    }
+    client, _, _ = wire(
+        responses={"/workingorders": listing, "/workingorders/D2": {"dealReference": "o"}}
+    )
+    out = await TradingService().amend_order("D2", body={"level": 55.0}, confirm=True, wait=False)
+    assert [(c[0], c[1]) for c in client.calls] == [
+        ("GET", "/workingorders"),
+        ("PUT", "/workingorders/D2"),
+    ]
+    expected = {
+        "level": 55.0,
+        "goodTillDate": "2026-12-02T11:00:33",
+        "stopLevel": 40.0,
+        "profitLevel": 70.0,
+    }
+    assert client.calls[1][2]["json"] == expected
+    assert out["amend_request"] == expected
+
+
+async def test_amend_order_unknown_is_not_found(wired):
+    wire, _, _ = wired
+    client, _, _ = wire(responses={"/workingorders": {"workingOrders": []}})
+    with pytest.raises(CapitalCLIError) as ei:
+        await TradingService().amend_order("D9", body={"level": 1.0}, confirm=True)
+    assert ei.value.code == ErrorCode.NOT_FOUND
+    assert ei.value.message == "Working order D9 not found."
+    assert [c[0] for c in client.calls] == ["GET"]

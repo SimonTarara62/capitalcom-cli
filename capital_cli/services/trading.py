@@ -28,6 +28,7 @@ from typing import Any
 
 from capital_cli.core.audit import audit_mutation
 from capital_cli.core.config import get_config
+from capital_cli.core.errors import CapitalCLIError, ErrorCode
 from capital_cli.core.http_client import get_client
 from capital_cli.core.models import (
     PreviewPositionRequest,
@@ -41,6 +42,107 @@ from capital_cli.services.confirmations import (
     mutation_status,
     wait_for_confirmation,
 )
+
+_STOP_KEYS = ("stopLevel", "stopDistance", "stopAmount")
+_PROFIT_KEYS = ("profitLevel", "profitDistance", "profitAmount")
+
+
+def merge_amend_body(
+    current: dict[str, Any],
+    body: dict[str, Any],
+    *,
+    remove_stop: bool,
+    remove_profit: bool,
+    close_price: float | None = None,
+) -> dict[str, Any]:
+    """Build the full PUT body for an amend from the current state and the changes.
+
+    The broker removes whatever a PUT omits, so every stop, take-profit, level
+    and expiry the caller did not mention is carried over from ``current`` (a
+    position's, or a working order's ``workingOrderData``). Caller keys always
+    win and ``None`` values are ignored. Nothing is invented: a side that has no
+    current stop or take-profit stays absent.
+
+    - Stop untouched: ``stopLevel`` is carried; a trailing stop is instead sent
+      as ``trailingStop`` plus ``stopDistance`` (its distance from
+      ``close_price``) when the close price is known. A current guaranteed stop
+      is carried unless the caller sets ``guaranteedStop``.
+    - Stop changed: the caller's keys are sent; ``trailingStop`` is carried only
+      when the new stop is distance-based.
+    - ``remove_stop`` / ``remove_profit``: that side is left out of the body.
+    - Working orders: ``level`` is the caller's or the current ``orderLevel``;
+      the expiry is the caller's or, for a good-till-date order, the current
+      UTC expiry (the local-time field is never sent).
+    """
+    body = {k: v for k, v in body.items() if v is not None}
+    merged: dict[str, Any] = dict(body)
+
+    if remove_stop:
+        for key in _STOP_KEYS:
+            merged.pop(key, None)
+    else:
+        stop_changed = any(k in body for k in _STOP_KEYS)
+        stop_level = current.get("stopLevel")
+        if not stop_changed and stop_level is not None:
+            if (
+                current.get("trailingStop") is True
+                and close_price is not None
+                and "trailingStop" not in body
+            ):
+                merged["trailingStop"] = True
+                merged["stopDistance"] = round(abs(close_price - stop_level), 10)
+            else:
+                merged["stopLevel"] = stop_level
+        elif (
+            stop_changed
+            and current.get("trailingStop") is True
+            and "trailingStop" not in body
+            and "stopDistance" in merged
+        ):
+            merged["trailingStop"] = True
+        has_stop = any(k in merged for k in _STOP_KEYS)
+        if has_stop and current.get("guaranteedStop") is True and "guaranteedStop" not in body:
+            merged["guaranteedStop"] = True
+
+    if remove_profit:
+        for key in _PROFIT_KEYS:
+            merged.pop(key, None)
+    elif not any(k in body for k in _PROFIT_KEYS) and current.get("profitLevel") is not None:
+        merged["profitLevel"] = current["profitLevel"]
+
+    if "level" not in body and current.get("orderLevel") is not None:
+        merged["level"] = current["orderLevel"]
+    if (
+        "goodTillDate" not in body
+        and current.get("timeInForce") == "GOOD_TILL_DATE"
+        and current.get("goodTillDateUTC")
+    ):
+        merged["goodTillDate"] = str(current["goodTillDateUTC"])[:19]
+    return merged
+
+
+def _validate_amend(body: dict[str, Any], remove_stop: bool, remove_profit: bool) -> dict[str, Any]:
+    """Drop ``None`` values and refuse an empty or self-contradicting amend."""
+    body = {k: v for k, v in body.items() if v is not None}
+    if not body and not remove_stop and not remove_profit:
+        raise CapitalCLIError(
+            ErrorCode.INVALID_REQUEST,
+            "Nothing to amend: give at least one field to change, or remove the stop "
+            "or take-profit.",
+        )
+    if remove_stop and any(k in body for k in _STOP_KEYS):
+        raise CapitalCLIError(
+            ErrorCode.INVALID_REQUEST,
+            "remove_stop cannot be combined with a new stop (stopLevel, stopDistance or "
+            "stopAmount).",
+        )
+    if remove_profit and any(k in body for k in _PROFIT_KEYS):
+        raise CapitalCLIError(
+            ErrorCode.INVALID_REQUEST,
+            "remove_profit cannot be combined with a new take-profit (profitLevel, "
+            "profitDistance or profitAmount).",
+        )
+    return body
 
 
 async def _submit_claimed_order(
@@ -253,22 +355,42 @@ class TradingService:
         confirm: bool,
         wait: bool = True,
         timeout_s: float = 15.0,
+        remove_stop: bool = False,
+        remove_profit: bool = False,
     ) -> dict[str, Any]:
         """Amend the stop-loss / take-profit on an open position (SIDE EFFECT).
 
-        The caller (CLI) builds and validates ``body``; this method runs the
-        guard then PUT /positions/{id} -> confirm -> audit.
+        The broker removes whatever a PUT omits, so the position is read first
+        (GET /positions/{id}) and the stop and take-profit the caller did not
+        mention are carried over (see ``merge_amend_body``). ``remove_stop`` /
+        ``remove_profit`` explicitly remove that side and cannot be combined
+        with a new value for it. Sequence: validate -> guard -> GET -> merge ->
+        PUT /positions/{id} -> confirm -> audit. The result carries the merged
+        body as ``amend_request``.
         """
+        body = _validate_amend(body, remove_stop, remove_profit)
         sm = get_session_manager()
         client = get_client()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
         risk.validate_execution_guards(confirm=confirm)
-        data = (await client.put(f"/positions/{deal_id}", json=body)).json()
+        current_data = (await client.get(f"/positions/{deal_id}")).json()
+        current = current_data.get("position") or {}
+        market = current_data.get("market") or {}
+        close_price = market.get("bid" if current.get("direction") == "BUY" else "offer")
+        merged = merge_amend_body(
+            current,
+            body,
+            remove_stop=remove_stop,
+            remove_profit=remove_profit,
+            close_price=close_price,
+        )
+        data = (await client.put(f"/positions/{deal_id}", json=merged)).json()
         if wait and "dealReference" in data:
             data["confirmation"] = await wait_for_confirmation(
                 data["dealReference"], timeout_s=timeout_s
             )
+        data["amend_request"] = merged
         data["active_account_id"] = sm.account_id
         audit_mutation(
             command="amend-position",
@@ -287,22 +409,43 @@ class TradingService:
         confirm: bool,
         wait: bool = True,
         timeout_s: float = 15.0,
+        remove_stop: bool = False,
+        remove_profit: bool = False,
     ) -> dict[str, Any]:
         """Amend a working order's level/expiry/stops-limits (SIDE EFFECT).
 
-        The caller (CLI) builds and validates ``body``; this method runs the
-        guard then PUT /workingorders/{id} -> confirm -> audit.
+        The broker removes whatever a PUT omits, so the order is read first
+        (from GET /workingorders, picking its ``dealId``; unknown ids raise
+        NOT_FOUND) and the level, expiry, stop and take-profit the caller did
+        not mention are carried over (see ``merge_amend_body``). ``remove_stop``
+        / ``remove_profit`` explicitly remove that side. Sequence: validate ->
+        guard -> GET -> merge -> PUT /workingorders/{id} -> confirm -> audit.
+        The result carries the merged body as ``amend_request``.
         """
+        body = _validate_amend(body, remove_stop, remove_profit)
         sm = get_session_manager()
         client = get_client()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
         risk.validate_execution_guards(confirm=confirm)
-        data = (await client.put(f"/workingorders/{deal_id}", json=body)).json()
+        listing = (await client.get("/workingorders")).json()
+        current: dict[str, Any] | None = None
+        for item in listing.get("workingOrders") or []:
+            wod = item.get("workingOrderData") or {}
+            if wod.get("dealId") == deal_id:
+                current = wod
+                break
+        if current is None:
+            raise CapitalCLIError(ErrorCode.NOT_FOUND, f"Working order {deal_id} not found.")
+        merged = merge_amend_body(
+            current, body, remove_stop=remove_stop, remove_profit=remove_profit
+        )
+        data = (await client.put(f"/workingorders/{deal_id}", json=merged)).json()
         if wait and "dealReference" in data:
             data["confirmation"] = await wait_for_confirmation(
                 data["dealReference"], timeout_s=timeout_s
             )
+        data["amend_request"] = merged
         data["active_account_id"] = sm.account_id
         audit_mutation(
             command="amend-order",
