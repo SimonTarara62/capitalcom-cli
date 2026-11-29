@@ -632,7 +632,9 @@ async def test_failed_position_preview_is_stored(tmp_path, _restore_config, path
     assert norm["size"] == 0.5
 
 
-async def test_failed_working_order_preview_is_stored_with_order_fields(tmp_path, _restore_config):
+async def test_failed_working_order_preview_is_stored_with_order_fields(
+    tmp_path, _restore_config
+):
     engine = _failed_engine(tmp_path, cap_max_orders_per_day=0)
     request = _order_request()
     request.good_till_date = "2030-01-01T00:00:00"
@@ -660,10 +662,7 @@ async def test_passing_working_order_preview_is_saved_once(tmp_path, _restore_co
     engine = _failed_engine(tmp_path)
     saves = []
     original = engine.state.save_preview
-    engine.state.save_preview = lambda p, **kw: (
-        saves.append(p.normalized_request.copy()),
-        original(p, **kw),
-    )[1]
+    engine.state.save_preview = lambda p, **kw: (saves.append(p.normalized_request.copy()), original(p, **kw))[1]
     result = await engine.preview_working_order(_order_request())
     assert result.all_checks_passed is True
     assert len(saves) == 1

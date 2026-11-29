@@ -74,8 +74,12 @@ class _FakeSession:
 def wired(monkeypatch):
     def _wire(ws: Any):
         session = _FakeSession()
-        monkeypatch.setattr("capital_cli.services.streaming.get_session_manager", lambda: session)
-        monkeypatch.setattr("capital_cli.services.streaming.get_websocket_client", lambda: ws)
+        monkeypatch.setattr(
+            "capital_cli.services.streaming.get_session_manager", lambda: session
+        )
+        monkeypatch.setattr(
+            "capital_cli.services.streaming.get_websocket_client", lambda: ws
+        )
         return session
 
     return _wire

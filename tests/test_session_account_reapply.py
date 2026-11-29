@@ -129,8 +129,7 @@ async def test_idle_expired_ensure_logged_in_reapplies(env):
     sm.client.broker_account = "A"
     sm.client.puts.clear()
     sm.tokens = SessionTokens(
-        cst="C",
-        x_security_token="X",
+        cst="C", x_security_token="X",
         last_used_at=datetime.now(timezone.utc) - timedelta(minutes=30),
     )
     await sm.ensure_logged_in()
@@ -208,12 +207,8 @@ async def test_selection_persisted_and_survives_expired_tokens(env):
     assert rec["selected_account_id"] == "B"
     stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
     get_state_store().save_session(
-        env="demo",
-        cst="C",
-        x_security_token="X",
-        last_used_at=stale,
-        account_id="B",
-        selected_account_id="B",
+        env="demo", cst="C", x_security_token="X", last_used_at=stale,
+        account_id="B", selected_account_id="B",
     )
     sm2 = session_mod.SessionManager()
     sm2.client = _Client("A")
@@ -252,12 +247,8 @@ async def test_selection_not_restored_across_environments(env):
 
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
-        env="live",
-        cst="C",
-        x_security_token="X",
-        last_used_at=now,
-        account_id="B",
-        selected_account_id="B",
+        env="live", cst="C", x_security_token="X", last_used_at=now,
+        account_id="B", selected_account_id="B",
     )
     sm = session_mod.SessionManager()  # demo
     assert sm.selected_account_id is None
@@ -297,12 +288,8 @@ async def test_non_string_selection_in_record_is_ignored(env):
 
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
-        env="demo",
-        cst="C",
-        x_security_token="X",
-        last_used_at=now,
-        account_id="A",
-        selected_account_id=["B"],  # type: ignore[arg-type]
+        env="demo", cst="C", x_security_token="X", last_used_at=now,
+        account_id="A", selected_account_id=["B"],  # type: ignore[arg-type]
     )
     sm = session_mod.SessionManager()
     assert sm.tokens is not None

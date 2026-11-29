@@ -26,7 +26,9 @@ class _RecordingClient:
 async def test_get_confirmation_hits_endpoint_and_returns_json(monkeypatch):
     payload = {"dealStatus": "ACCEPTED", "dealReference": "o_ref123"}
     client = _RecordingClient(payload)
-    monkeypatch.setattr("capital_cli.services.confirmations.get_client", lambda: client)
+    monkeypatch.setattr(
+        "capital_cli.services.confirmations.get_client", lambda: client
+    )
 
     result = await get_confirmation("o_ref123")
 

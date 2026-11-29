@@ -16,9 +16,7 @@ def _store(tmp_path):
 def test_save_load_clear_roundtrip(tmp_path):
     store = _store(tmp_path)
     now = datetime.now(timezone.utc).isoformat()
-    store.save_session(
-        env="demo", cst="CST1", x_security_token="XST1", last_used_at=now, account_id="ACC1"
-    )
+    store.save_session(env="demo", cst="CST1", x_security_token="XST1", last_used_at=now, account_id="ACC1")
     got = store.load_session("demo")
     assert got is not None
     assert got["cst"] == "CST1"
@@ -67,11 +65,8 @@ def test_session_manager_restores_cached_tokens(tmp_path, monkeypatch):
     monkeypatch.setenv("CAP_API_PASSWORD", "pw")
     _reset_singletons()
     from capital_cli.core.state import get_state_store
-
     now = datetime.now(timezone.utc).isoformat()
-    get_state_store().save_session(
-        env="demo", cst="CST1", x_security_token="XST1", last_used_at=now, account_id="ACC1"
-    )
+    get_state_store().save_session(env="demo", cst="CST1", x_security_token="XST1", last_used_at=now, account_id="ACC1")
     sm = session_mod.get_session_manager()
     assert sm.tokens is not None
     assert sm.tokens.cst == "CST1"
@@ -88,11 +83,8 @@ def test_expired_cached_session_is_ignored_and_cleared(tmp_path, monkeypatch):
     monkeypatch.setenv("CAP_API_PASSWORD", "pw")
     _reset_singletons()
     from capital_cli.core.state import get_state_store
-
     stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
-    get_state_store().save_session(
-        env="demo", cst="OLD", x_security_token="OLD", last_used_at=stale, account_id="ACC1"
-    )
+    get_state_store().save_session(env="demo", cst="OLD", x_security_token="OLD", last_used_at=stale, account_id="ACC1")
     sm = session_mod.get_session_manager()
     assert sm.tokens is None
     assert get_state_store().load_session("demo") is None
@@ -109,7 +101,6 @@ async def test_ensure_logged_in_reconciles_account_on_restored_session(tmp_path,
     monkeypatch.setenv("CAP_DEFAULT_ACCOUNT_ID", "ACC_B")
     _reset_singletons()
     from capital_cli.core.state import get_state_store
-
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
         env="demo", cst="C", x_security_token="X", last_used_at=now, account_id="ACC_A"
@@ -143,7 +134,6 @@ def test_corrupt_last_used_at_does_not_brick_cli(tmp_path, monkeypatch):
     monkeypatch.setenv("CAP_API_PASSWORD", "pw")
     _reset_singletons()
     from capital_cli.core.state import get_state_store
-
     get_state_store().save_session(
         env="demo", cst="C", x_security_token="X", last_used_at="not-a-date", account_id="ACC1"
     )

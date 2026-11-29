@@ -83,15 +83,9 @@ GUARD_CASES = {
     "order.execute": (("trade", "execute-order", "no-preview", "--yes"), _TRADING_OFF),
     "position.close": (("trade", "close", BAD_DEAL_ID, "--yes"), _TRADING_OFF),
     "order.cancel": (("trade", "cancel", BAD_DEAL_ID, "--yes"), _TRADING_OFF),
-    "position.amend": (
-        ("trade", "amend-position", BAD_DEAL_ID, "--stop-distance", "50", "--yes"),
-        _TRADING_OFF,
-    ),
+    "position.amend": (("trade", "amend-position", BAD_DEAL_ID, "--stop-distance", "50", "--yes"), _TRADING_OFF),
     "order.amend": (("trade", "amend-order", BAD_DEAL_ID, "--level", "1", "--yes"), _TRADING_OFF),
-    "account.prefs_set": (
-        ("account", "prefs-set", "--leverage", "CRYPTOCURRENCIES=2"),
-        _CONFIRM_ON,
-    ),
+    "account.prefs_set": (("account", "prefs-set", "--leverage", "CRYPTOCURRENCIES=2"), _CONFIRM_ON),
     "account.topup": (("account", "topup", "100"), _CONFIRM_ON),
     "watchlist.create": (("watchlist", "create", "capctl-neg"), _CONFIRM_ON),
     "watchlist.add": (("watchlist", "add", BAD_WATCHLIST_ID, "GOLD"), _DRY_RUN),
@@ -135,9 +129,7 @@ MISSING_CONFIG_CASES = {
 def test_cli_missing_config(endpoint_id):
     # No credentials available -> CONFIG_MISSING (exit 3) before any network/login.
     res = run_cli(*MISSING_CONFIG_CASES[endpoint_id], env_overrides=_NO_CONFIG)
-    assert res.code == 3, (
-        f"{endpoint_id}: expected CONFIG_MISSING exit 3, got {res.code}\n{res.stderr}"
-    )
+    assert res.code == 3, f"{endpoint_id}: expected CONFIG_MISSING exit 3, got {res.code}\n{res.stderr}"
     # The error is written to STDERR under --json (data->stdout).
     assert res.error_code() in {"CONFIG_MISSING", "CONFIG_INVALID"}, res.stderr
 

@@ -92,11 +92,7 @@ def capctl_ndjson(*args: str, expect_code: int = 0) -> list[dict]:
     env = dict(os.environ, CAP_ENV_FILE=str(ENV_FILE), CAPCTL_STATE_FILE=str(STATE_FILE))
     proc = subprocess.run(
         [sys.executable, "-m", "capital_cli", "--json", *args],
-        capture_output=True,
-        text=True,
-        timeout=180,
-        env=env,
-        cwd=REPO,
+        capture_output=True, text=True, timeout=180, env=env, cwd=REPO,
     )
     assert proc.returncode == expect_code, (
         f"capctl {' '.join(args)} -> exit {proc.returncode}\nstderr: {proc.stderr}\nstdout: {proc.stdout[:500]}"

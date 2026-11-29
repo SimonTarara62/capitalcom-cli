@@ -12,10 +12,8 @@ def test_risk_policy_snapshot(monkeypatch):
     monkeypatch.setenv("CAP_API_PASSWORD", "pw")
     monkeypatch.setenv("CAP_MAX_POSITION_SIZE", "2.5")
     from capital_cli.core.config import reset_config
-
     reset_config()
     from capital_cli.sdk import CapitalComConfig, RiskPolicy
-
     policy = RiskPolicy.from_config(CapitalComConfig.from_env())
     assert policy.max_position_size == 2.5
     assert policy.allow_trading in (True, False)
@@ -28,10 +26,8 @@ def test_app_exposes_services(monkeypatch):
     monkeypatch.setenv("CAP_IDENTIFIER", "id@example.com")
     monkeypatch.setenv("CAP_API_PASSWORD", "pw")
     from capital_cli.core.config import reset_config
-
     reset_config()
     from capital_cli.sdk import CapitalComApp
-
     app = CapitalComApp()
     assert app.markets and app.accounts and app.watchlists and app.trading and app.stream
     assert app.session is not None
@@ -62,10 +58,8 @@ def test_custom_config_is_honored_and_consistent(monkeypatch):
     monkeypatch.setenv("CAP_API_PASSWORD", "pw")
     monkeypatch.setenv("CAP_MAX_POSITION_SIZE", "2.5")
     from capital_cli.core.config import get_config, reset_config
-
     reset_config()
     from capital_cli.sdk import CapitalComApp, CapitalComConfig
-
     custom = CapitalComConfig.from_env()
     object_max = 7.0
     # build a custom config instance with a different limit
@@ -91,7 +85,6 @@ def test_aenter_logs_in_aexit_no_logout(monkeypatch):
     monkeypatch.setenv("CAP_IDENTIFIER", "id@example.com")
     monkeypatch.setenv("CAP_API_PASSWORD", "pw")
     from capital_cli.core.config import reset_config
-
     reset_config()
     from capital_cli.sdk import CapitalComApp
 
@@ -122,7 +115,7 @@ def test_aenter_logs_in_aexit_no_logout(monkeypatch):
 
     asyncio.run(_run())
     assert calls["login"] == 1
-    assert calls["logout"] == 0  # __aexit__ must NOT logout (preserve cached session #10)
+    assert calls["logout"] == 0   # __aexit__ must NOT logout (preserve cached session #10)
     assert calls["close"] == 1
 
 
