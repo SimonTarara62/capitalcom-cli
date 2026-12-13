@@ -19,7 +19,7 @@ async def test_get_relogins_once_on_401(monkeypatch):
     client = CapitalClient()
     calls = {"requests": 0, "relogin": 0}
 
-    async def fake_relogin():
+    async def fake_relogin(**_kw):
         calls["relogin"] += 1
 
     client.set_relogin(fake_relogin)
@@ -122,7 +122,7 @@ def _wire(monkeypatch, replies):
 def _relogin_recorder(client, error=None):
     calls: list[bool] = []
 
-    async def relogin(*, keep_account=False):
+    async def relogin(*, keep_account=False, **_kw):
         calls.append(keep_account)
         if error is not None:
             raise error

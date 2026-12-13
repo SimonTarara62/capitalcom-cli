@@ -113,7 +113,13 @@ and counts as done.
   first. If that cannot be done or confirmed, the call raises `SessionError`
   with code `AUTH_FAILED` and the request is not sent again — a retried trade
   never lands on another account. `/session` itself (login, switch, logout) is
-  never retried.
+  never retried. "The account that was active before" is the one active when
+  the request was sent; if the account was switched while the request was in
+  flight, the call fails instead of being retried.
+- **Concurrent requests.** While a login is in flight (new session, then the
+  switch to the pinned or selected account) other requests wait, so nothing is
+  sent on a session that is not on its account yet. Requests that fail together
+  share one new session instead of logging in once each.
 - **Login failures** keep the broker's code: the message ends with it, and
   `exc.details["broker_error_code"]` holds it (`error.invalid.api.key`: the key
   does not exist or is paused, and a rejected key is not checked again for up to
@@ -121,8 +127,8 @@ and counts as done.
 - **The broker's rate limit** (HTTP 429 or `error.too-many.requests`) raises
   `RateLimitedError` — a subclass of `UpstreamError` with code `RATE_LIMITED`
   and the broker code in the message and in `exc.details["broker_error_code"]`.
-  It is never retried automatically. `RATE_LIMITED_LOCAL` remains the code of
-  the local limiter. Broker limits: logins 1 per second and 20 per 5 minutes per
+  It is never retried automatically, and it keeps this code when it happens
+  during a re-login. `RATE_LIMITED_LOCAL` remains the code of the local limiter. Broker limits: logins 1 per second and 20 per 5 minutes per
   API key (shared by everything that uses the key) and 500 per 5 minutes per IP
   address; order creation 1000 per hour on live and demo, amends of pending
   orders included; otherwise 10 requests per second per endpoint.

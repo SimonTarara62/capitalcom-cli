@@ -271,3 +271,22 @@ async def test_client_listens_for_account_switches(monkeypatch):
         assert client.resubscribe in get_session_manager()._account_switch_listeners
     finally:
         reset_session_manager()
+
+
+async def test_a_real_account_switch_puts_subscribe_frames_on_the_socket(harness, monkeypatch):
+    from capital_cli.core.session import SessionManager
+    from tests.test_session_account_reapply import _Client
+
+    client, _, opened = harness([])
+    manager = SessionManager()
+    manager.client = _Client()
+    manager.add_account_switch_listener(client.resubscribe)
+    await manager.login()
+    await client.connect()
+    await client.subscribe(["GOLD"])
+    conn = opened[0][0]
+    conn.sent.clear()
+
+    await manager.switch_account("B")
+
+    assert [m["payload"]["epics"] for m in _subscribes(conn)] == [["GOLD"]]

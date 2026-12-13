@@ -25,8 +25,8 @@ class _BrokerClient(_Client):
             raise self.put_error
         return await super().put(path, json=json, **kw)
 
-    async def get(self, path, **_kw):
-        assert path == "/session"
+    async def request(self, method, path, **_kw):
+        assert (method, path) == ("GET", "/session")
         return _Resp({"accountId": self.reported_account or self.broker_account})
 
 
@@ -276,3 +276,164 @@ async def test_a_failing_listener_does_not_fail_the_switch(sm):
     await sm.login()
     await sm.switch_account("B")
     assert sm.account_id == "B"
+
+
+# --- concurrency: requests that fail while a re-login is in flight ----------
+
+_STEP = 0.05
+
+
+class _SlowBroker(_Broker):
+    """Every round trip takes a moment, so requests overlap with a re-login."""
+
+    def __init__(self):
+        super().__init__()
+        self.logins = 0
+
+    async def request(self, *, method, url, json=None, headers=None, **_k):
+        import asyncio
+
+        await asyncio.sleep(_STEP)
+        if (method, url) == ("PUT", "/session"):
+            await asyncio.sleep(2 * _STEP)  # the switch is the slow part of a login
+        if (method, url) == ("POST", "/session"):
+            self.logins += 1
+            new = f"slow{self.logins}"
+            self.sessions[new] = "A"
+            return _Http(200, {"currentAccountId": "A"}, {"CST": new, "X-SECURITY-TOKEN": "x"})
+        if (method, url) == ("GET", "/positions"):
+            cst = (headers or {}).get("CST")
+            return _Http(200 if cst in self.sessions else 401, {})
+        return await super().request(method=method, url=url, json=json, headers=headers)
+
+
+@pytest.fixture
+def slow(monkeypatch, tmp_path):
+    from capital_cli.core.http_client import get_client
+    from capital_cli.core.rate_limit import reset_rate_limiter
+
+    _env(monkeypatch, tmp_path)
+    reset_rate_limiter()
+    broker = _SlowBroker()
+    client = get_client()
+    monkeypatch.setattr(client._get_client(), "request", broker.request)
+
+    async def _acquire(timeout=None):
+        return True
+
+    for name in ("acquire_global", "acquire_trading", "acquire_session"):
+        monkeypatch.setattr(client.rate_limiter, name, _acquire)
+    manager = session_mod.get_session_manager()
+    yield manager, client, broker
+    session_mod.reset_session_manager()
+
+
+def _order(client, tag):
+    return client.post("/positions", json={"epic": tag}, rate_limit_type="trading")
+
+
+@pytest.mark.parametrize("first", ["get", "post"])
+async def test_order_failing_during_another_relogin_stays_on_the_selected_account(slow, first):
+    import asyncio
+
+    manager, client, broker = slow
+    await manager.login()
+    await manager.switch_account("B")
+    broker.revoke_all()
+    logins_before = broker.logins
+
+    async def later():
+        # Sent with the old tokens; its 401 arrives while the first request's
+        # re-login is between "logged in on A" and "switched to B".
+        await asyncio.sleep(1.5 * _STEP)
+        return await _order(client, "SECOND")
+
+    opener = client.get("/positions") if first == "get" else _order(client, "FIRST")
+    await asyncio.gather(opener, later())
+
+    assert set(broker.orders) == {"B"}, broker.orders
+    assert broker.logins == logins_before + 1  # one new session for both requests
+
+
+async def test_requests_wait_while_a_login_is_selecting_the_account(slow):
+    import asyncio
+
+    manager, client, broker = slow
+    await manager.login()
+    await manager.switch_account("B")
+
+    async def order_mid_login():
+        await asyncio.sleep(1.5 * _STEP)  # the new session exists, still on A
+        return await _order(client, "MID")
+
+    await asyncio.gather(manager.login(force=True), order_mid_login())
+
+    assert broker.orders == ["B"]
+
+
+async def test_parallel_failures_share_one_new_session(slow):
+    import asyncio
+
+    manager, client, broker = slow
+    await manager.login()
+    broker.revoke_all()
+    logins_before = broker.logins
+
+    await asyncio.gather(*(client.get("/positions") for _ in range(4)))
+
+    assert broker.logins == logins_before + 1
+
+
+async def test_order_is_not_retried_when_the_account_changed_meanwhile(slow):
+    import asyncio
+
+    manager, client, broker = slow
+    await manager.login()
+    await manager.switch_account("B")
+    broker.revoke_all()
+
+    async def renew_and_switch_away():
+        await client.get("/positions")  # renews the session (on B)
+        await manager.switch_account("A")  # an explicit switch while the order is in flight
+
+    async def order():
+        await asyncio.sleep(0.5 * _STEP)
+        # hold the 401 back until the switch above is done
+        return await _order(client, "LATE")
+
+    original = broker.request
+
+    async def delayed(*, method, url, **kw):
+        resp = await original(method=method, url=url, **kw)
+        if (method, url) == ("POST", "/positions") and resp.status_code == 401:
+            await asyncio.sleep(8 * _STEP)
+        return resp
+
+    client._get_client().request = delayed
+    results = await asyncio.gather(renew_and_switch_away(), order(), return_exceptions=True)
+
+    assert isinstance(results[1], SessionError), results[1]
+    assert results[1].code == ErrorCode.AUTH_FAILED
+    assert broker.orders == []
+
+
+async def test_rate_limit_during_the_relogin_stays_rate_limited(live):
+    from capital_cli.core.errors import RateLimitedError
+
+    manager, client, broker = live
+    await manager.login()
+    broker.revoke_all()
+    original = broker.request
+
+    async def limited(*, method, url, **kw):
+        if (method, url) == ("POST", "/session"):
+            return _Http(429, {"errorCode": "error.too-many.requests"})
+        return await original(method=method, url=url, **kw)
+
+    client._get_client().request = limited
+
+    with pytest.raises(RateLimitedError) as exc:
+        await _order(client, "X")
+
+    assert exc.value.code == ErrorCode.RATE_LIMITED
+    assert broker.orders == []

@@ -31,6 +31,11 @@ now stated precisely, and this release keeps to them.
   `AUTH_FAILED` and nothing is sent again. A retried trade never lands on
   another account. `/session` itself (login, switch, logout) and 403 responses
   are not retried.
+- **Requests no longer overtake a login.** A new session starts on the default
+  account and is then switched to the pinned or selected one; a request sent in
+  between went out on the default account. Requests now wait until the login
+  has finished, and requests that fail together share one new session instead
+  of logging in once each (logins are limited to 20 per 5 minutes per API key).
 - **Lists longer than 50.** `market sentiment` and `market search --epics`
   (SDK: `MarketService.sentiment`, `MarketService.search(epics=...)`) send at
   most 50 items per request, the broker's limit, and merge the results.

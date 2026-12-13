@@ -60,15 +60,35 @@ class CapitalClient:
         self.session_tokens: SessionTokens | None = None
         self._client: httpx.AsyncClient | None = None
         self._relogin: Callable[..., Awaitable[None]] | None = None
+        self._session_gate: Callable[[], Awaitable[None]] | None = None
+        self._active_account: Callable[[], str | None] | None = None
 
     def set_relogin(self, callback: Callable[..., Awaitable[None]]) -> None:
         """Register an async callback used to force a re-login on auth expiry.
 
-        It is called with no arguments before a GET is retried, and with
-        ``keep_account=True`` before any other request is retried: in that case
-        it must raise unless the new session is on the previously active account.
+        It always receives ``failed_tokens`` (the tokens the rejected request was
+        sent with, so a session that was renewed meanwhile is not renewed again).
+        Before a request other than a GET is retried it also receives
+        ``keep_account=True`` and ``account`` (the account that was active when the
+        request was sent): it must raise unless the session is on that account.
         """
         self._relogin = callback
+
+    def set_session_hooks(
+        self,
+        *,
+        gate: Callable[[], Awaitable[None]],
+        account: Callable[[], str | None],
+    ) -> None:
+        """Register the session manager's hooks.
+
+        ``gate`` is awaited before every request except the session calls
+        themselves (login, switch, logout): it returns once no login is in
+        flight, so a request never goes out on a new session that has not been
+        switched to its account yet. ``account`` returns the active account id.
+        """
+        self._session_gate = gate
+        self._active_account = account
 
     def _get_client(self) -> httpx.AsyncClient:
         """Get or create HTTP client."""
@@ -179,7 +199,14 @@ class CapitalClient:
         is_get = method.upper() == "GET"
         attempt = 0
         auth_retried = False
+        session_call = not is_get and path.rstrip("/") == "/session"
         while True:
+            if self._session_gate is not None and not session_call:
+                await self._session_gate()
+            # What this attempt is sent with (no await between here and the send
+            # being scheduled, so tokens and account belong together).
+            sent_tokens = self.session_tokens
+            sent_account = self._active_account() if self._active_account else None
             headers = self._get_auth_headers()
             try:
                 response = await client.request(
@@ -216,7 +243,7 @@ class CapitalClient:
                     auth_retried = True
                     if is_get:
                         logger.warning("Auth error on GET; re-logging in and retrying once")
-                        await self._relogin()
+                        await self._relogin(failed_tokens=sent_tokens)
                     else:
                         # A 401 means the request was rejected, so sending it once
                         # more cannot duplicate an order. The re-login must end on
@@ -226,7 +253,9 @@ class CapitalClient:
                             f"401 on {method.upper()}; re-logging in on the same account "
                             "and retrying once"
                         )
-                        await self._relogin(keep_account=True)
+                        await self._relogin(
+                            keep_account=True, failed_tokens=sent_tokens, account=sent_account
+                        )
                     continue
                 raise _auth_error(response)
 
@@ -268,8 +297,7 @@ class CapitalClient:
                     broker_code = _broker_error_code(response) or TOO_MANY_REQUESTS
                     raise RateLimitedError(
                         f"HTTP {response.status_code}: {broker_code}. The broker's rate "
-                        "limit was reached; the request was not processed. Wait before "
-                        "sending it again.",
+                        "limit was reached. Wait before sending the request again.",
                         status_code=response.status_code,
                         response_body=error_body,
                         broker_error_code=broker_code,
