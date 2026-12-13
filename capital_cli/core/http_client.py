@@ -1,5 +1,6 @@
 """HTTP client wrapper for Capital.com API."""
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -24,10 +25,15 @@ class CapitalClient:
         self.rate_limiter = get_rate_limiter()
         self.session_tokens: SessionTokens | None = None
         self._client: httpx.AsyncClient | None = None
-        self._relogin: Callable[[], Awaitable[None]] | None = None
+        self._relogin: Callable[..., Awaitable[None]] | None = None
 
-    def set_relogin(self, callback: Callable[[], Awaitable[None]]) -> None:
-        """Register an async callback used to force a re-login on auth expiry."""
+    def set_relogin(self, callback: Callable[..., Awaitable[None]]) -> None:
+        """Register an async callback used to force a re-login on auth expiry.
+
+        It is called with no arguments before a GET is retried, and with
+        ``keep_account=True`` before any other request is retried: in that case
+        it must raise unless the new session is on the previously active account.
+        """
         self._relogin = callback
 
     def _get_client(self) -> httpx.AsyncClient:
@@ -106,7 +112,8 @@ class CapitalClient:
             json: JSON body
             params: Query parameters
             rate_limit_type: Type of rate limiting ("global", "session", "trading")
-            retry_on_auth_error: Whether to retry on auth errors
+            retry_on_auth_error: Whether to re-login and retry once on an auth error
+                (GET: 401/403; other methods: 401 only, never on /session)
             max_retries: Max retries for safe operations (GETs)
 
         Returns:
@@ -135,10 +142,10 @@ class CapitalClient:
 
         self._log_request(method, url, json=json, params=params)
 
-        # Retry logic
-        last_exception: Exception | None = None
+        is_get = method.upper() == "GET"
+        attempt = 0
         auth_retried = False
-        for attempt in range(max_retries):
+        while True:
             headers = self._get_auth_headers()
             try:
                 response = await client.request(
@@ -148,86 +155,101 @@ class CapitalClient:
                     params=params,
                     headers=headers,
                 )
-
-                self._log_response(response)
-
-                # Handle auth errors
-                if response.status_code in (401, 403):
-                    if (
-                        retry_on_auth_error
-                        and not auth_retried
-                        and self._relogin is not None
-                        and method.upper() == "GET"
-                    ):
-                        auth_retried = True
-                        logger.warning("Auth error on GET; re-logging in and retrying once")
-                        await self._relogin()
-                        continue
-                    raise SessionError(
-                        f"Authentication failed: {response.status_code}",
-                        code="AUTH_FAILED",
-                    )
-
-                # Handle other errors
-                if response.status_code >= 400:
-                    error_body = None
-                    error_message = response.reason_phrase or "Error"
-
-                    try:
-                        error_body = response.text
-                        # Try to extract error from JSON response
-                        if error_body:
-                            try:
-                                error_json = response.json()
-                                # Capital.com returns {"errorCode": "message"}
-                                if isinstance(error_json, dict) and "errorCode" in error_json:
-                                    error_message = error_json["errorCode"]
-                                # Or it might be {"error": "...", "message": "..."}
-                                elif isinstance(error_json, dict):
-                                    if "message" in error_json:
-                                        error_message = error_json["message"]
-                                    elif "error" in error_json:
-                                        error_message = error_json["error"]
-                                    else:
-                                        # Use full JSON as string
-                                        error_message = str(error_json)
-                            except Exception:
-                                # If JSON parsing fails, use raw text (truncate long responses)
-                                if len(error_body) > 200:
-                                    error_message = error_body[:200] + "..."
-                                else:
-                                    error_message = error_body
-                    except Exception:
-                        pass
-
-                    raise UpstreamError(
-                        f"HTTP {response.status_code}: {error_message}",
-                        status_code=response.status_code,
-                        response_body=error_body,
-                    )
-
-                return response
-
             except (httpx.TimeoutException, httpx.ConnectError) as e:
-                last_exception = e
-                logger.warning(f"Request timeout/error (attempt {attempt + 1}/{max_retries}): {e}")
+                attempt += 1
+                logger.warning(f"Request timeout/error (attempt {attempt}/{max_retries}): {e}")
 
                 # Only retry safe operations (GETs)
-                if method.upper() != "GET" or attempt >= max_retries - 1:
-                    break
+                if not is_get or attempt >= max_retries:
+                    raise UpstreamError(
+                        f"Request failed after {max_retries} attempts: {str(e)}"
+                    ) from e
 
                 # Exponential backoff
-                import asyncio
+                await asyncio.sleep(min(2 ** (attempt - 1), 10))
+                continue
 
-                await asyncio.sleep(min(2**attempt, 10))
+            self._log_response(response)
 
-        # All retries failed
-        if last_exception:
-            raise UpstreamError(
-                f"Request failed after {max_retries} attempts: {str(last_exception)}"
-            )
+            # Handle auth errors
+            if response.status_code in (401, 403):
+                if (
+                    retry_on_auth_error
+                    and not auth_retried
+                    and self._relogin is not None
+                    and self._may_relogin(method, path, response.status_code)
+                ):
+                    auth_retried = True
+                    if is_get:
+                        logger.warning("Auth error on GET; re-logging in and retrying once")
+                        await self._relogin()
+                    else:
+                        # A 401 means the request was rejected, so sending it once
+                        # more cannot duplicate an order. The re-login must end on
+                        # the account that was active before, or it raises and the
+                        # request is not sent again.
+                        logger.warning(
+                            f"401 on {method.upper()}; re-logging in on the same account "
+                            "and retrying once"
+                        )
+                        await self._relogin(keep_account=True)
+                    continue
+                raise SessionError(
+                    f"Authentication failed: {response.status_code}",
+                    code="AUTH_FAILED",
+                )
 
-        raise UpstreamError("Request failed for unknown reason")
+            # Handle other errors
+            if response.status_code >= 400:
+                error_body = None
+                error_message = response.reason_phrase or "Error"
+
+                try:
+                    error_body = response.text
+                    # Try to extract error from JSON response
+                    if error_body:
+                        try:
+                            error_json = response.json()
+                            # Capital.com returns {"errorCode": "message"}
+                            if isinstance(error_json, dict) and "errorCode" in error_json:
+                                error_message = error_json["errorCode"]
+                            # Or it might be {"error": "...", "message": "..."}
+                            elif isinstance(error_json, dict):
+                                if "message" in error_json:
+                                    error_message = error_json["message"]
+                                elif "error" in error_json:
+                                    error_message = error_json["error"]
+                                else:
+                                    # Use full JSON as string
+                                    error_message = str(error_json)
+                        except Exception:
+                            # If JSON parsing fails, use raw text (truncate long responses)
+                            if len(error_body) > 200:
+                                error_message = error_body[:200] + "..."
+                            else:
+                                error_message = error_body
+                except Exception:
+                    pass
+
+                raise UpstreamError(
+                    f"HTTP {response.status_code}: {error_message}",
+                    status_code=response.status_code,
+                    response_body=error_body,
+                )
+
+            return response
+
+    @staticmethod
+    def _may_relogin(method: str, path: str, status_code: int) -> bool:
+        """Whether an auth error on this request may trigger a re-login and one retry.
+
+        GET requests: on 401 and 403, as before. Other methods: only on 401, and
+        never on ``/session`` itself (login, account switch, logout) — a login that
+        fails must not start another login.
+        """
+        if method.upper() == "GET":
+            return True
+        return status_code == 401 and path.rstrip("/") != "/session"
 
     async def get(self, path: str, *, params: dict[str, Any] | None = None) -> httpx.Response:
         """Make GET request."""

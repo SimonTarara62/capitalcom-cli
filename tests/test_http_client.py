@@ -77,3 +77,136 @@ async def test_get_without_relogin_raises_on_401(monkeypatch):
 
     with pytest.raises(SessionError):
         await client.get("/positions")
+
+
+# --- 401 on a request that is not a GET ------------------------------------
+
+
+class _Reply:
+    def __init__(self, status, body=None, headers=None):
+        self.status_code = status
+        self.reason_phrase = "x"
+        self._body = body if body is not None else {}
+        self.headers = headers or {}
+
+    @property
+    def text(self):
+        import json as _json
+
+        return _json.dumps(self._body)
+
+    def json(self):
+        return self._body
+
+
+def _wire(monkeypatch, replies):
+    """A client whose transport answers with ``replies`` in order."""
+    client = CapitalClient()
+    sent: list[tuple[str, str]] = []
+    queue = list(replies)
+
+    async def fake_request(*, method, url, **_k):
+        sent.append((method, url))
+        return queue.pop(0)
+
+    monkeypatch.setattr(client._get_client(), "request", fake_request)
+
+    async def _acquire(timeout=None):
+        return True
+
+    for name in ("acquire_global", "acquire_trading", "acquire_session"):
+        monkeypatch.setattr(client.rate_limiter, name, _acquire)
+    return client, sent
+
+
+def _relogin_recorder(client, error=None):
+    calls: list[bool] = []
+
+    async def relogin(*, keep_account=False):
+        calls.append(keep_account)
+        if error is not None:
+            raise error
+
+    client.set_relogin(relogin)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("verb", "path"),
+    [("post", "/positions"), ("put", "/positions/D1"), ("delete", "/workingorders/D1")],
+)
+async def test_non_get_401_relogins_on_the_same_account_and_retries_once(monkeypatch, verb, path):
+    client, sent = _wire(monkeypatch, [_Reply(401), _Reply(200, {"dealReference": "r"})])
+    calls = _relogin_recorder(client)
+
+    kwargs = {} if verb == "delete" else {"json": {"x": 1}}
+    resp = await getattr(client, verb)(path, **kwargs)
+
+    assert resp.status_code == 200
+    assert calls == [True]  # the account-safe re-login
+    assert sent == [(verb.upper(), path), (verb.upper(), path)]
+
+
+async def test_non_get_is_not_retried_when_the_account_cannot_be_restored(monkeypatch):
+    from capital_cli.core.errors import SessionError
+
+    client, sent = _wire(monkeypatch, [_Reply(401), _Reply(200)])
+    _relogin_recorder(client, error=SessionError("no account", code="AUTH_FAILED"))
+
+    with pytest.raises(SessionError) as exc:
+        await client.post("/positions", json={"x": 1}, rate_limit_type="trading")
+
+    assert exc.value.code == "AUTH_FAILED"
+    assert sent == [("POST", "/positions")]  # never sent again
+
+
+async def test_non_get_second_401_raises_without_another_login(monkeypatch):
+    from capital_cli.core.errors import SessionError
+
+    client, sent = _wire(monkeypatch, [_Reply(401), _Reply(401)])
+    calls = _relogin_recorder(client)
+
+    with pytest.raises(SessionError) as exc:
+        await client.post("/positions", json={"x": 1})
+
+    assert exc.value.code == "AUTH_FAILED"
+    assert calls == [True]
+    assert len(sent) == 2
+
+
+@pytest.mark.parametrize("verb", ["post", "put", "delete"])
+async def test_session_endpoint_is_never_retried(monkeypatch, verb):
+    from capital_cli.core.errors import SessionError
+
+    client, sent = _wire(monkeypatch, [_Reply(401), _Reply(200)])
+    calls = _relogin_recorder(client)
+
+    kwargs = {} if verb == "delete" else {"json": {"x": 1}}
+    with pytest.raises(SessionError):
+        await getattr(client, verb)("/session", **kwargs)
+
+    assert calls == []
+    assert len(sent) == 1
+
+
+async def test_non_get_403_is_not_retried(monkeypatch):
+    from capital_cli.core.errors import SessionError
+
+    client, sent = _wire(monkeypatch, [_Reply(403), _Reply(200)])
+    calls = _relogin_recorder(client)
+
+    with pytest.raises(SessionError):
+        await client.post("/positions", json={"x": 1})
+
+    assert calls == []
+    assert len(sent) == 1
+
+
+async def test_get_401_still_uses_the_plain_relogin(monkeypatch):
+    client, sent = _wire(monkeypatch, [_Reply(401), _Reply(200)])
+    calls = _relogin_recorder(client)
+
+    await client.get("/positions")
+
+    assert calls == [False]
+    assert len(sent) == 2

@@ -120,3 +120,99 @@ async def test_keep_account_relogin_fails_when_the_account_was_unknown(sm):
 
     assert exc.value.code == ErrorCode.AUTH_FAILED
     assert sm.client.logins == 1  # nothing was attempted
+
+
+# --- end to end: real SessionManager + real CapitalClient, scripted broker ---
+
+
+class _Http:
+    def __init__(self, status, body=None, headers=None):
+        import json as _json
+
+        self.status_code = status
+        self.reason_phrase = "x"
+        self._body = body if body is not None else {}
+        self.text = _json.dumps(self._body)
+        self.headers = headers or {}
+
+    def json(self):
+        return self._body
+
+
+class _Broker:
+    """Sessions start on account A; an order is booked on the session's account."""
+
+    def __init__(self):
+        self.sessions: dict[str, str] = {}  # CST -> active account
+        self.orders: list[str] = []  # account each accepted order landed on
+        self.order_attempts = 0
+        self.refuse_switch = False
+
+    def revoke_all(self):
+        self.sessions.clear()
+
+    async def request(self, *, method, url, json=None, headers=None, **_k):
+        cst = (headers or {}).get("CST")
+        if (method, url) == ("POST", "/session"):
+            new = f"cst{len(self.sessions) + len(self.orders) + self.order_attempts + 1}"
+            self.sessions[new] = "A"
+            return _Http(200, {"currentAccountId": "A"}, {"CST": new, "X-SECURITY-TOKEN": "x"})
+        if cst not in self.sessions:
+            if url == "/positions":
+                self.order_attempts += 1
+            return _Http(401, {"errorCode": "error.invalid.session.token"})
+        if (method, url) == ("PUT", "/session"):
+            if self.refuse_switch:
+                return _Http(400, {"errorCode": "error.invalid.accountId"})
+            self.sessions[cst] = json["accountId"]
+            return _Http(200, {})
+        if (method, url) == ("GET", "/session"):
+            return _Http(200, {"accountId": self.sessions[cst]})
+        if (method, url) == ("POST", "/positions"):
+            self.order_attempts += 1
+            self.orders.append(self.sessions[cst])
+            return _Http(200, {"dealReference": "ref"})
+        raise AssertionError(f"unexpected request {method} {url}")
+
+
+@pytest.fixture
+def live(monkeypatch, tmp_path):
+    from capital_cli.core.http_client import get_client
+    from capital_cli.core.rate_limit import reset_rate_limiter
+
+    _env(monkeypatch, tmp_path)
+    reset_rate_limiter()
+    broker = _Broker()
+    client = get_client()
+    monkeypatch.setattr(client._get_client(), "request", broker.request)
+    manager = session_mod.get_session_manager()
+    yield manager, client, broker
+    session_mod.reset_session_manager()
+
+
+async def test_retried_order_lands_on_the_selected_account(live):
+    manager, client, broker = live
+    await manager.login()
+    await manager.switch_account("B")
+    broker.revoke_all()  # the session ends on the broker side
+
+    resp = await client.post("/positions", json={"epic": "GOLD"}, rate_limit_type="trading")
+
+    assert resp.json() == {"dealReference": "ref"}
+    assert broker.orders == ["B"]
+    assert broker.order_attempts == 2  # the rejected one, then the retry
+
+
+async def test_order_is_not_retried_when_the_account_cannot_be_selected_again(live):
+    manager, client, broker = live
+    await manager.login()
+    await manager.switch_account("B")
+    broker.revoke_all()
+    broker.refuse_switch = True
+
+    with pytest.raises(SessionError) as exc:
+        await client.post("/positions", json={"epic": "GOLD"}, rate_limit_type="trading")
+
+    assert exc.value.code == ErrorCode.AUTH_FAILED
+    assert broker.orders == []
+    assert broker.order_attempts == 1  # only the rejected request was sent
