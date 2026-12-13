@@ -17,6 +17,7 @@ from .rate_limit import get_rate_limiter
 logger = logging.getLogger(__name__)
 
 TOO_MANY_REQUESTS = "error.too-many.requests"
+INVALID_API_KEY = "error.invalid.api.key"
 
 
 def _broker_error_code(response: httpx.Response) -> str | None:
@@ -27,6 +28,27 @@ def _broker_error_code(response: httpx.Response) -> str | None:
         return None
     code = body.get("errorCode") if isinstance(body, dict) else None
     return code if isinstance(code, str) and code else None
+
+
+def _auth_error(response: httpx.Response) -> SessionError:
+    """AUTH_FAILED for a 401/403, keeping the broker's error code when it sent one.
+
+    The code tells a paused or unknown API key (``error.invalid.api.key``, checked
+    before the password) apart from wrong login details (``error.invalid.details``).
+    """
+    status = response.status_code
+    details: dict[str, Any] = {"status_code": status}
+    message = f"Authentication failed: {status}"
+    broker_code = _broker_error_code(response)
+    if broker_code:
+        details["broker_error_code"] = broker_code
+        message += f" ({broker_code})"
+        if broker_code == INVALID_API_KEY:
+            message += (
+                ". The API key does not exist or is paused. A rejected key is not "
+                "checked again for up to a minute, so wait before logging in again."
+            )
+    return SessionError(message, code="AUTH_FAILED", details=details)
 
 
 class CapitalClient:
@@ -206,10 +228,7 @@ class CapitalClient:
                         )
                         await self._relogin(keep_account=True)
                     continue
-                raise SessionError(
-                    f"Authentication failed: {response.status_code}",
-                    code="AUTH_FAILED",
-                )
+                raise _auth_error(response)
 
             # Handle other errors
             if response.status_code >= 400:

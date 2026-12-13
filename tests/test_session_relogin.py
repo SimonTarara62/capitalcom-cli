@@ -216,3 +216,24 @@ async def test_order_is_not_retried_when_the_account_cannot_be_selected_again(li
     assert exc.value.code == ErrorCode.AUTH_FAILED
     assert broker.orders == []
     assert broker.order_attempts == 1  # only the rejected request was sent
+
+
+# --- login failures ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("broker_code", ["error.invalid.details", "error.invalid.api.key"])
+async def test_login_failure_carries_the_broker_error_code(live, monkeypatch, broker_code):
+    manager, client, _ = live
+
+    async def rejected(**_k):
+        return _Http(401, {"errorCode": broker_code})
+
+    monkeypatch.setattr(client._get_client(), "request", rejected)
+
+    with pytest.raises(SessionError) as exc:
+        await manager.login()
+
+    assert exc.value.code == ErrorCode.AUTH_FAILED
+    assert broker_code in exc.value.message
+    assert exc.value.details["broker_error_code"] == broker_code
+    assert manager.tokens is None

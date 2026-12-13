@@ -277,3 +277,49 @@ def test_local_rate_limit_code_is_unchanged():
     from capital_cli.core.errors import ErrorCode, RateLimitError
 
     assert RateLimitError().code == ErrorCode.RATE_LIMITED_LOCAL == "RATE_LIMITED_LOCAL"
+
+
+# --- auth failures keep the broker's error code ----------------------------
+
+
+async def test_auth_failure_keeps_the_broker_error_code(monkeypatch):
+    from capital_cli.core.errors import SessionError
+
+    client, _ = _wire(monkeypatch, [_Reply(401, {"errorCode": "error.invalid.details"})])
+
+    with pytest.raises(SessionError) as exc:
+        await client.post("/session", json={}, rate_limit_type="session")
+
+    assert exc.value.code == "AUTH_FAILED"
+    assert exc.value.message == "Authentication failed: 401 (error.invalid.details)"
+    assert exc.value.details == {
+        "status_code": 401,
+        "broker_error_code": "error.invalid.details",
+    }
+
+
+async def test_invalid_api_key_explains_the_one_minute_block(monkeypatch):
+    from capital_cli.core.errors import SessionError
+
+    client, _ = _wire(monkeypatch, [_Reply(401, {"errorCode": "error.invalid.api.key"})])
+
+    with pytest.raises(SessionError) as exc:
+        await client.post("/session", json={}, rate_limit_type="session")
+
+    message = exc.value.message
+    assert message.startswith("Authentication failed: 401 (error.invalid.api.key).")
+    assert "does not exist or is paused" in message
+    assert "up to a minute" in message
+    assert exc.value.details["broker_error_code"] == "error.invalid.api.key"
+
+
+async def test_auth_failure_without_a_broker_code_is_unchanged(monkeypatch):
+    from capital_cli.core.errors import SessionError
+
+    client, _ = _wire(monkeypatch, [_Reply(403, {})])
+
+    with pytest.raises(SessionError) as exc:
+        await client.post("/session", json={}, rate_limit_type="session")
+
+    assert exc.value.message == "Authentication failed: 403"
+    assert exc.value.details == {"status_code": 403}
