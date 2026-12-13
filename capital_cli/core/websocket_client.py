@@ -17,6 +17,12 @@ from .session import get_session_manager
 
 logger = logging.getLogger(__name__)
 
+# The server closes a connection after 5 minutes without a message in either
+# direction, so the application-level ping goes out well inside that window.
+# Only this ping (or a REST request) keeps the session itself active; other
+# WebSocket messages do not.
+WS_PING_INTERVAL_S = 60.0
+
 
 def _ms_to_iso(ms: Any) -> str:
     """Convert an epoch-milliseconds value to an ISO 8601 'Z' timestamp."""
@@ -357,12 +363,12 @@ class WebSocketClient:
             logger.warning(f"Failed to send ping: {e}")
 
     async def _should_ping(self) -> bool:
-        """Check if we should send a ping (every 5 minutes)."""
+        """Check if a keep-alive ping is due (every ``WS_PING_INTERVAL_S`` seconds)."""
         if not self._last_ping:
             return True
 
         elapsed = (datetime.now(timezone.utc) - self._last_ping).total_seconds()
-        return elapsed >= 300  # 5 minutes
+        return elapsed >= WS_PING_INTERVAL_S
 
     def _parse_message(self, message: str | bytes) -> PriceTick | None:
         """
