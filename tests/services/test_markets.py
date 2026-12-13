@@ -129,3 +129,70 @@ async def test_navigation_node_no_limit(wired):
     fake, _ = wired()
     await MarketService().navigation_node("node1")
     assert fake.calls[0][1]["params"] == {}
+
+
+# --- 50 items per request (marketIds / epics) ------------------------------
+
+
+class _EchoClient:
+    """Answers each request with one row per id it was asked for."""
+
+    def __init__(self) -> None:
+        self.requests: list[list[str]] = []
+
+    async def get(self, path: str, **kw: Any) -> _FakeResp:
+        params = kw.get("params") or {}
+        if path == "/clientsentiment":
+            ids = params["marketIds"].split(",")
+            self.requests.append(ids)
+            return _FakeResp({"clientSentiments": [{"marketId": i} for i in ids]})
+        assert path == "/markets"
+        ids = params["epics"].split(",")
+        self.requests.append(ids)
+        return _FakeResp({"markets": [{"epic": i} for i in ids]})
+
+
+@pytest.fixture
+def echo(monkeypatch):
+    fake = _EchoClient()
+    monkeypatch.setattr("capital_cli.services.markets.get_client", lambda: fake)
+    monkeypatch.setattr("capital_cli.services.markets.get_session_manager", _FakeSession)
+    return fake
+
+
+def _ids(n: int) -> list[str]:
+    return [f"M{i}" for i in range(n)]
+
+
+@pytest.mark.parametrize(("count", "sizes"), [(50, [50]), (51, [50, 1]), (120, [50, 50, 20])])
+async def test_sentiment_sends_at_most_50_ids_per_request(echo, count, sizes):
+    ids = _ids(count)
+
+    out = await MarketService().sentiment(ids)
+
+    assert [len(r) for r in echo.requests] == sizes
+    assert [row["marketId"] for row in out["clientSentiments"]] == ids
+
+
+@pytest.mark.parametrize(("count", "sizes"), [(50, [50]), (51, [50, 1]), (120, [50, 50, 20])])
+async def test_markets_by_epics_sends_at_most_50_per_request(echo, count, sizes):
+    ids = _ids(count)
+
+    out = await MarketService().search(None, epics=",".join(ids), limit=1000)
+
+    assert [len(r) for r in echo.requests] == sizes
+    assert [m["epic"] for m in out["markets"]] == ids
+
+
+async def test_markets_by_epics_limit_applies_to_the_merged_list(echo):
+    out = await MarketService().search(None, epics=",".join(_ids(120)), limit=60)
+
+    assert [m["epic"] for m in out["markets"]] == _ids(60)
+
+
+async def test_markets_by_epics_ignores_blank_entries_when_splitting(echo):
+    epics = ", ".join(_ids(51)) + ",,"
+
+    await MarketService().search(None, epics=epics, limit=1000)
+
+    assert echo.requests == [_ids(50), ["M50"]]
