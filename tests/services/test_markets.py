@@ -149,7 +149,11 @@ class _EchoClient:
         assert path == "/markets"
         ids = params["epics"].split(",")
         self.requests.append(ids)
-        return _FakeResp({"markets": [{"epic": i} for i in ids]})
+        if "searchTerm" in params:
+            # With a search term the broker ignores ``epics`` and answers the search.
+            return _FakeResp({"markets": [{"epic": "HIT1"}, {"epic": "HIT2"}]})
+        # Real shape: markets-by-epics answers under ``marketDetails``.
+        return _FakeResp({"marketDetails": [{"instrument": {"epic": i}} for i in ids]})
 
 
 @pytest.fixture
@@ -181,13 +185,21 @@ async def test_markets_by_epics_sends_at_most_50_per_request(echo, count, sizes)
     out = await MarketService().search(None, epics=",".join(ids), limit=1000)
 
     assert [len(r) for r in echo.requests] == sizes
-    assert [m["epic"] for m in out["markets"]] == ids
+    assert [m["instrument"]["epic"] for m in out["marketDetails"]] == ids
+    assert out["markets"] == []  # as for a single request
 
 
-async def test_markets_by_epics_limit_applies_to_the_merged_list(echo):
-    out = await MarketService().search(None, epics=",".join(_ids(120)), limit=60)
+async def test_markets_by_epics_with_a_term_does_not_repeat_the_search_hits(echo):
+    out = await MarketService().search("gold", epics=",".join(_ids(120)), limit=1000)
 
-    assert [m["epic"] for m in out["markets"]] == _ids(60)
+    assert len(echo.requests) == 3
+    assert [m["epic"] for m in out["markets"]] == ["HIT1", "HIT2"]
+
+
+async def test_markets_by_epics_limit_applies_to_the_merged_markets(echo):
+    out = await MarketService().search("gold", epics=",".join(_ids(120)), limit=1)
+
+    assert [m["epic"] for m in out["markets"]] == ["HIT1"]
 
 
 async def test_markets_by_epics_ignores_blank_entries_when_splitting(echo):

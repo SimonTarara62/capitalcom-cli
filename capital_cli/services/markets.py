@@ -33,8 +33,11 @@ class MarketService:
     ) -> dict[str, Any]:
         """Search markets by term or EPICs (results truncated client-side to ``limit``).
 
-        More than 50 EPICs are fetched in requests of 50 and the ``markets``
-        lists are joined in order.
+        More than 50 EPICs are fetched in requests of 50 and the results are
+        joined in order: ``marketDetails`` (the broker's answer to an EPIC list)
+        is concatenated; ``markets`` (the answer when a search term is given,
+        which the broker then prefers over the EPIC list) is joined without
+        repeating an EPIC.
         """
         await get_session_manager().ensure_logged_in()
         client = get_client()
@@ -49,13 +52,22 @@ class MarketService:
             return {**data, "markets": data.get("markets", [])[:limit]}
 
         merged: dict[str, Any] = {}
+        details: list[Any] = []
         markets: list[Any] = []
+        seen: set[Any] = set()
         for chunk in _chunks(epic_list):
             data = (
                 await client.get("/markets", params={**params, "epics": ",".join(chunk)})
             ).json()
             merged = merged or data
-            markets.extend(data.get("markets", []))
+            details.extend(data.get("marketDetails", []))
+            for market in data.get("markets", []):
+                key = market.get("epic") if isinstance(market, dict) else None
+                if key is None or key not in seen:
+                    seen.add(key)
+                    markets.append(market)
+        if details or "marketDetails" in merged:
+            merged = {**merged, "marketDetails": details}
         return {**merged, "markets": markets[:limit]}
 
     async def get(self, epic: str) -> dict[str, Any]:
