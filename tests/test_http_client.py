@@ -210,3 +210,70 @@ async def test_get_401_still_uses_the_plain_relogin(monkeypatch):
 
     assert calls == [False]
     assert len(sent) == 2
+
+
+# --- broker rate limit (HTTP 429 / error.too-many.requests) ----------------
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _Reply(429, {"errorCode": "error.too-many.requests"}),
+        _Reply(429, {}),
+        _Reply(400, {"errorCode": "error.too-many.requests"}),
+    ],
+)
+async def test_broker_rate_limit_has_its_own_error_code(monkeypatch, reply):
+    from capital_cli.core.errors import ErrorCode, RateLimitedError, UpstreamError
+
+    client, _ = _wire(monkeypatch, [reply])
+
+    with pytest.raises(RateLimitedError) as exc:
+        await client.post("/positions", json={"x": 1}, rate_limit_type="trading")
+
+    assert exc.value.code == ErrorCode.RATE_LIMITED == "RATE_LIMITED"
+    assert isinstance(exc.value, UpstreamError)  # existing handlers keep working
+    assert exc.value.details["status_code"] == reply.status_code
+    assert f"HTTP {reply.status_code}" in exc.value.message
+
+
+async def test_broker_rate_limit_keeps_the_broker_code_in_the_message(monkeypatch):
+    from capital_cli.core.errors import RateLimitedError
+
+    client, _ = _wire(monkeypatch, [_Reply(429, {"errorCode": "error.too-many.requests"})])
+
+    with pytest.raises(RateLimitedError) as exc:
+        await client.put("/workingorders/D1", json={"level": 1})
+
+    assert "error.too-many.requests" in exc.value.message
+    assert exc.value.details["broker_error_code"] == "error.too-many.requests"
+
+
+@pytest.mark.parametrize("verb", ["get", "post", "put", "delete"])
+async def test_broker_rate_limit_is_never_retried(monkeypatch, verb):
+    from capital_cli.core.errors import RateLimitedError
+
+    client, sent = _wire(
+        monkeypatch, [_Reply(429, {"errorCode": "error.too-many.requests"}), _Reply(200)]
+    )
+    calls = _relogin_recorder(client)
+
+    with pytest.raises(RateLimitedError):
+        await getattr(client, verb)("/positions")
+
+    assert len(sent) == 1
+    assert calls == []
+
+
+def test_rate_limited_order_releases_the_preview_claim():
+    from capital_cli.core.errors import RateLimitedError
+    from capital_cli.core.risk import order_definitely_not_accepted
+
+    exc = RateLimitedError("HTTP 429: error.too-many.requests", status_code=429)
+    assert order_definitely_not_accepted(exc) is True
+
+
+def test_local_rate_limit_code_is_unchanged():
+    from capital_cli.core.errors import ErrorCode, RateLimitError
+
+    assert RateLimitError().code == ErrorCode.RATE_LIMITED_LOCAL == "RATE_LIMITED_LOCAL"

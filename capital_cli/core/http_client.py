@@ -10,11 +10,23 @@ import httpx
 from capital_cli import __version__
 
 from .config import get_config
-from .errors import SessionError, UpstreamError, redact_secrets
+from .errors import RateLimitedError, SessionError, UpstreamError, redact_secrets
 from .models import SessionTokens
 from .rate_limit import get_rate_limiter
 
 logger = logging.getLogger(__name__)
+
+TOO_MANY_REQUESTS = "error.too-many.requests"
+
+
+def _broker_error_code(response: httpx.Response) -> str | None:
+    """The broker's ``errorCode`` from an error response body, if it has one."""
+    try:
+        body = response.json()
+    except Exception:  # noqa: BLE001 - a non-JSON body simply has no code
+        return None
+    code = body.get("errorCode") if isinstance(body, dict) else None
+    return code if isinstance(code, str) and code else None
 
 
 class CapitalClient:
@@ -230,6 +242,19 @@ class CapitalClient:
                                 error_message = error_body
                 except Exception:
                     pass
+
+                if response.status_code == 429 or error_message == TOO_MANY_REQUESTS:
+                    # The broker's own limit (logins, order creation, amends of
+                    # pending orders). Never sent again automatically.
+                    broker_code = _broker_error_code(response) or TOO_MANY_REQUESTS
+                    raise RateLimitedError(
+                        f"HTTP {response.status_code}: {broker_code}. The broker's rate "
+                        "limit was reached; the request was not processed. Wait before "
+                        "sending it again.",
+                        status_code=response.status_code,
+                        response_body=error_body,
+                        broker_error_code=broker_code,
+                    )
 
                 raise UpstreamError(
                     f"HTTP {response.status_code}: {error_message}",

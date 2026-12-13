@@ -28,7 +28,8 @@ class ErrorCode:
     STREAMING_DISABLED = "STREAMING_DISABLED"
 
     # Rate limiting
-    RATE_LIMITED_LOCAL = "RATE_LIMITED_LOCAL"
+    RATE_LIMITED_LOCAL = "RATE_LIMITED_LOCAL"  # the local limiter refused to send
+    RATE_LIMITED = "RATE_LIMITED"  # the broker answered HTTP 429 / error.too-many.requests
 
     # Broker/upstream errors
     BROKER_REJECTED = "BROKER_REJECTED"
@@ -182,6 +183,28 @@ class UpstreamError(CapitalCLIError):
         if response_body is not None:
             details["response_body"] = response_body
         super().__init__(ErrorCode.UPSTREAM_ERROR, message, details)
+
+
+class RateLimitedError(UpstreamError):
+    """The broker refused the request because a rate limit was reached.
+
+    Raised for HTTP 429 or the broker code ``error.too-many.requests``. The
+    request was not processed and is never sent again automatically. A subclass
+    of ``UpstreamError`` (same ``details``), so existing handlers still catch it;
+    only ``code`` differs: ``RATE_LIMITED``.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        response_body: str | None = None,
+        broker_error_code: str | None = None,
+    ) -> None:
+        super().__init__(message, status_code=status_code, response_body=response_body)
+        self.code = ErrorCode.RATE_LIMITED
+        if broker_error_code is not None:
+            self.details["broker_error_code"] = broker_error_code
 
 
 class PreviewError(CapitalCLIError):
