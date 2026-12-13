@@ -63,20 +63,28 @@ class RateLimiter:
     """
     Multi-tier rate limiter for Capital.com API.
 
-    Enforces:
-    - Global: 10 requests/second per user
-    - Session: 1 request/second for POST /session
-    - Trading: 1 request per 0.1 seconds for POST /positions, POST /workingorders
+    Enforces locally:
+    - Global: 10 requests/second. The broker applies its limit of 10 requests
+      per second per endpoint; one shared bucket here is the stricter reading.
+    - Session: 1 request/second for POST /session.
+    - Trading: 10 requests/second for POST /positions, POST /workingorders.
+
+    Broker limits that are NOT enforced locally (the broker answers HTTP 429 /
+    error.too-many.requests, raised as ``RateLimitedError``, code RATE_LIMITED):
+    - Logins: 1 per second and 20 per 5 minutes per API key, 500 per 5 minutes
+      per IP address. Everything that shares one API key shares this budget.
+    - Order creation: 1000 per hour, on live as well as demo. Amending a
+      pending (working) order counts against the same limit.
     """
 
     def __init__(self) -> None:
-        # Global rate limit: 10 req/s
+        # Global rate limit: 10 req/s (the broker's limit is per endpoint)
         self.global_limiter = TokenBucket(capacity=10.0, refill_rate=10.0)
 
         # Session rate limit: 1 req/s
         self.session_limiter = TokenBucket(capacity=1.0, refill_rate=1.0)
 
-        # Trading rate limit: 1 req per 0.1s = 10 req/s
+        # Trading rate limit: 10 req/s
         self.trading_limiter = TokenBucket(capacity=10.0, refill_rate=10.0)
 
     async def acquire_global(self, timeout: float | None = 10.0) -> bool:

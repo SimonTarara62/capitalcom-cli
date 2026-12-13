@@ -13,7 +13,7 @@
 | 4 | Safety policy | Trading disabled / confirmation missing / EPIC not allowed / risk limit |
 | 5 | Authentication | Wrong credentials, expired session, or streaming disabled — see below |
 | 6 | Local rate limit | You're sending commands too fast; wait a second |
-| 7 | Broker / upstream | Capital.com rejected the request (market closed, insufficient funds, outage) |
+| 7 | Broker / upstream | Capital.com rejected the request (market closed, insufficient funds, outage), or its rate limit was reached (`RATE_LIMITED`, HTTP 429) |
 | 8 | Preview problem | Preview id wrong, older than 2 minutes, already executed, its checks failed, or created on another account |
 
 ## Common problems
@@ -34,6 +34,22 @@ three values are filled in.
   **Settings → API integrations**.
 - Check you're on the right environment: a demo key won't work with
   `--live` and vice versa.
+- The message carries the broker's own code. `error.invalid.api.key` means the
+  API key does not exist or is paused; the broker checks the key before the
+  password and does not check a rejected key again for up to a minute, so wait
+  before the next attempt. `error.invalid.details` means the key was accepted
+  and the identifier or password is wrong. The SDK exposes the code as
+  `exc.details["broker_error_code"]`.
+
+### Exit 5 on a trade call: "the session has ended and could not be renewed on account X"
+The cached session had ended on the broker side. For a request that changes
+something (`execute-*`, `close`, `cancel`, `amend-*`) capctl logs in again and
+sends the request once more, but only after the account that was active before
+has been selected again and confirmed by the broker — a new session starts on
+the default account. When that is not possible the call fails with
+`AUTH_FAILED` and nothing is sent again. The rejected request did not reach the
+order book (the broker answered 401), so it is safe to log in, check the active
+account (`capctl session status`) and repeat the command.
 
 ### Exit 4: "Trading is disabled"
 Set `CAP_ALLOW_TRADING=true` in `.env` — and list the markets you want in
@@ -130,9 +146,21 @@ Stock and commodity markets have trading hours; try a 24/7 market like
 `BTCUSD` to verify your setup, or retry during market hours. The
 confirmation message from the broker (shown in the output) says why.
 
-### HTTP 429: error.too-many.requests on login
-Capital.com limits how often you can create sessions. Wait a couple of
-minutes and try again. Scripts that fire many capctl commands in a tight
+### `RATE_LIMITED` — HTTP 429: error.too-many.requests
+The broker's own rate limit was reached. capctl reports it with the error code
+`RATE_LIMITED` (exit 7; `RATE_LIMITED_LOCAL`, exit 6, is capctl's own limiter)
+and never sends the request again by itself. The limits Capital.com documents:
+
+- **Logins:** 1 per second and 20 per 5 minutes per API key, and 500 per
+  5 minutes per IP address. Everything that uses the same API key — other
+  scripts, other tools, other machines — shares this budget.
+- **Order creation:** 1000 per hour, on live as well as demo. Amending a
+  pending (working) order counts against the same limit.
+- **Everything else:** 10 requests per second per endpoint.
+
+A rate-limited order or amend was not processed; wait, then check
+`capctl trade positions` / `capctl trade orders` before repeating it. On login,
+wait a couple of minutes. Scripts that fire many capctl commands in a tight
 loop should pause ~1 second between them. By default capctl caches the
 short-lived session token (`CAP_PERSIST_SESSION=true`) so back-to-back
 commands reuse one login instead of re-authenticating each time, which is the
@@ -146,6 +174,22 @@ credentials. Before 0.8.0 this failure carried the code `SESSION_EXPIRED`.
 ### Streaming shows no ticks
 Quiet markets tick rarely outside their trading hours. Try `BTCUSD`, which
 trades around the clock.
+
+### A stream reconnects or logs in again
+The broker closes a streaming connection after 5 minutes without a message in
+either direction; capctl sends a keep-alive ping every 60 seconds, so a quiet
+market does not lose the connection. Only that ping (or a REST request) keeps
+the session itself active — other WebSocket messages do not. When the session
+behind a connection has ended (logout elsewhere, expiry) the broker closes with
+code 1008, reason `session revoked`; capctl then starts a new session before it
+reconnects and repeats the subscriptions. Other disconnects (for example 4500,
+slow client, or 1006) reconnect with the current session. After 3 failed
+attempts the stream ends with an upstream error.
+
+At most 40 instruments can be subscribed per connection; prices and candles are
+counted separately. Switching to an account of another type removes the
+subscriptions of every open connection of the session; capctl repeats them for
+its own connection after the switch.
 
 ### "State file is locked: ..."
 State-file updates are serialised with a lock file next to the state file.

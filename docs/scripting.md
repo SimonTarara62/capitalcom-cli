@@ -38,7 +38,7 @@ Or point at a file with `--env-file /path/to/.env`.
 | 4 | Safety policy block (trading disabled, dry-run, confirm required, epic not allowed, risk limit) |
 | 5 | Authentication/session failure, or streaming disabled (`STREAMING_DISABLED`) |
 | 6 | Local rate limit exceeded |
-| 7 | Broker / upstream API error |
+| 7 | Broker / upstream API error, including the broker's rate limit (`RATE_LIMITED`, HTTP 429) |
 | 8 | Preview not found, expired, already used, failed checks, or created on another account |
 | 130 | Interrupted (Ctrl-C) |
 
