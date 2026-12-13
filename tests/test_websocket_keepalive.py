@@ -226,3 +226,48 @@ async def test_revoked_session_still_gives_up_after_three_attempts(harness):
     with pytest.raises(UpstreamError):
         await _run_prices(client, ["GOLD"])
     assert session.calls == [False, True, True, True]
+
+
+# --- account switch: subscriptions are repeated ------------------------------
+
+
+async def test_resubscribe_repeats_price_and_candle_subscriptions(harness):
+    client, _, opened = harness([])
+    await client.connect()
+    await client.subscribe(["GOLD", "SILVER"])
+    await client.subscribe_ohlc(["GOLD"], ["MINUTE"], "classic")
+    conn = opened[0][0]
+    conn.sent.clear()
+
+    await client.resubscribe()
+
+    assert sorted(_subscribes(conn)[0]["payload"]["epics"]) == ["GOLD", "SILVER"]
+    assert _subscribes(conn, "OHLCMarketData.subscribe")[0]["payload"] == {
+        "epics": ["GOLD"],
+        "resolutions": ["MINUTE"],
+        "type": "classic",
+    }
+
+
+async def test_resubscribe_without_a_connection_does_nothing(harness):
+    client, _, opened = harness([])
+    await client.resubscribe()
+    assert opened == []
+
+
+async def test_resubscribe_with_no_subscriptions_sends_nothing(harness):
+    client, _, opened = harness([])
+    await client.connect()
+    await client.resubscribe()
+    assert opened[0][0].sent == []
+
+
+async def test_client_listens_for_account_switches(monkeypatch):
+    from capital_cli.core.session import get_session_manager, reset_session_manager
+
+    reset_session_manager()
+    try:
+        client = WebSocketClient()
+        assert client.resubscribe in get_session_manager()._account_switch_listeners
+    finally:
+        reset_session_manager()

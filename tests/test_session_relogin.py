@@ -237,3 +237,42 @@ async def test_login_failure_carries_the_broker_error_code(live, monkeypatch, br
     assert broker_code in exc.value.message
     assert exc.value.details["broker_error_code"] == broker_code
     assert manager.tokens is None
+
+
+# --- account switch listeners ------------------------------------------------
+
+
+async def test_account_switch_notifies_listeners(sm):
+    seen: list[str] = []
+
+    async def listener() -> None:
+        seen.append(sm.account_id)
+
+    sm.add_account_switch_listener(listener)
+    await sm.login()
+    assert seen == []
+    await sm.switch_account("B")
+    assert seen == ["B"]
+
+
+async def test_switch_to_the_active_account_does_not_notify(sm):
+    seen: list[str] = []
+
+    async def listener() -> None:
+        seen.append("called")
+
+    sm.add_account_switch_listener(listener)
+    await sm.login()
+    sm.client.put_error = UpstreamError("HTTP 400: error.not-different.accountId", status_code=400)
+    await sm.switch_account("A")
+    assert seen == []
+
+
+async def test_a_failing_listener_does_not_fail_the_switch(sm):
+    async def listener() -> None:
+        raise RuntimeError("stream is gone")
+
+    sm.add_account_switch_listener(listener)
+    await sm.login()
+    await sm.switch_account("B")
+    assert sm.account_id == "B"

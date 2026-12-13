@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -36,6 +37,8 @@ class SessionManager:
         # re-applied after every re-login until logout().
         self.selected_account_id: str | None = None
         self._login_lock = asyncio.Lock()
+        # Called after the broker switched the active account (see _switch).
+        self._account_switch_listeners: list[Callable[[], Awaitable[None]]] = []
         self._state = get_state_store()
         if self.config.cap_persist_session:
             self._restore_session()
@@ -207,6 +210,15 @@ class SessionManager:
                 self.client.session_tokens = None
                 raise
 
+    def add_account_switch_listener(self, listener: Callable[[], Awaitable[None]]) -> None:
+        """Register an async callback run after every completed account switch.
+
+        Switching to an account of another type removes the subscriptions of
+        every WebSocket connection of the session while the connections stay
+        open; the WebSocket client uses this to repeat its subscriptions.
+        """
+        self._account_switch_listeners.append(listener)
+
     async def switch_account(self, account_id: str) -> dict[str, Any]:
         """
         Switch to a different account.
@@ -226,6 +238,7 @@ class SessionManager:
 
         logger.info(f"Switching to account: {account_id}")
 
+        switched = True
         try:
             response = await self.client.put(
                 "/session",
@@ -233,6 +246,7 @@ class SessionManager:
             )
             result: dict[str, Any] = response.json()
         except UpstreamError as e:
+            switched = False
             # The broker refuses a switch to the account that is already active.
             if "error.not-different.accountId" not in e.message:
                 raise
@@ -244,6 +258,13 @@ class SessionManager:
         if remember:
             self.selected_account_id = account_id
         self._persist_session()
+
+        if switched:
+            for listener in list(self._account_switch_listeners):
+                try:
+                    await listener()
+                except Exception as e:  # noqa: BLE001 - the switch itself succeeded
+                    logger.warning(f"Account-switch listener failed: {e}")
 
         return result
 

@@ -107,6 +107,8 @@ class WebSocketClient:
         self._subscribed_ohlc: set[str] = set()
         self._ohlc_params: tuple[list[str], list[str], str] | None = None
         self._last_ping: datetime | None = None
+        # An account switch can remove this connection's subscriptions.
+        self.session_manager.add_account_switch_listener(self.resubscribe)
 
     async def __aenter__(self) -> "WebSocketClient":
         """Async context manager entry."""
@@ -218,6 +220,23 @@ class WebSocketClient:
         except Exception as e:
             logger.error(f"Failed to subscribe to {epics}: {e}")
             raise UpstreamError(f"Subscription failed for {epics}: {e}") from e
+
+    async def resubscribe(self) -> None:
+        """Repeat the current price and candle subscriptions on the open connection.
+
+        Switching to an account of another type removes the subscriptions of
+        every connection of the session while the connections stay open, so a
+        stream that outlives a switch would go silent. Runs after each account
+        switch; does nothing when not connected or nothing is subscribed.
+        """
+        if not self._ws:
+            return
+        epics = list(self._subscribed_epics)
+        ohlc = self._ohlc_params
+        if epics:
+            await self.subscribe(epics)
+        if ohlc:
+            await self.subscribe_ohlc(*ohlc)
 
     async def unsubscribe(self, epics: list[str]) -> None:
         """
