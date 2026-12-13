@@ -23,6 +23,47 @@ logger = logging.getLogger(__name__)
 # WebSocket messages do not.
 WS_PING_INTERVAL_S = 60.0
 
+# The server closes with this code (reason "session revoked") when the session
+# behind the connection has ended; a message sent with dead tokens is answered
+# with INVALID_SESSION_TOKEN first. Both need a new session, not just a new
+# connection. Other close codes (4500 slow client, 1006 abnormal closure) leave
+# the session intact.
+CLOSE_CODE_SESSION_REVOKED = 1008
+CLOSE_REASON_SESSION_REVOKED = "session revoked"
+INVALID_SESSION_TOKEN = "error.invalid.session.token"
+
+
+class _SessionRevoked(Exception):
+    """The server reported, in a message, that the session tokens are dead."""
+
+
+def _needs_new_session(exc: BaseException) -> bool:
+    """True when a disconnect means the session ended (not only the connection)."""
+    if isinstance(exc, _SessionRevoked):
+        return True
+    rcvd = getattr(exc, "rcvd", None)
+    if rcvd is None:
+        return False
+    return (
+        rcvd.code == CLOSE_CODE_SESSION_REVOKED
+        or CLOSE_REASON_SESSION_REVOKED in (rcvd.reason or "").lower()
+    )
+
+
+def _is_invalid_session_message(message: str | bytes) -> bool:
+    """True for a server message carrying ``error.invalid.session.token``."""
+    try:
+        data = json.loads(message)
+    except (json.JSONDecodeError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    payload = data.get("payload")
+    codes = [data.get("errorCode")]
+    if isinstance(payload, dict):
+        codes.append(payload.get("errorCode"))
+    return INVALID_SESSION_TOKEN in codes
+
 
 def _ms_to_iso(ms: Any) -> str:
     """Convert an epoch-milliseconds value to an ISO 8601 'Z' timestamp."""
@@ -76,9 +117,13 @@ class WebSocketClient:
         """Async context manager exit."""
         await self.close()
 
-    async def connect(self) -> None:
+    async def connect(self, *, force_login: bool = False) -> None:
         """
         Connect to Capital.com WebSocket API.
+
+        Args:
+            force_login: Start a new session first, even if the cached one
+                looks valid locally (used after the server revoked it).
 
         Raises:
             SessionError: If WebSocket is disabled or authentication fails
@@ -91,7 +136,10 @@ class WebSocketClient:
             )
 
         # Ensure we have valid session tokens
-        await self.session_manager.ensure_logged_in()
+        if force_login:
+            await self.session_manager.ensure_logged_in(force=True)
+        else:
+            await self.session_manager.ensure_logged_in()
         status = self.session_manager.get_status()
 
         if not status.logged_in or not self.session_manager.client.session_tokens:
@@ -308,33 +356,48 @@ class WebSocketClient:
                 try:
                     timeout = min(duration - elapsed, 10.0)
                     message = await asyncio.wait_for(self._ws.recv(), timeout=timeout)
+                    if _is_invalid_session_message(message):
+                        raise _SessionRevoked()
                     bar = self._parse_ohlc(message)
                     if bar:
                         yield bar
                 except asyncio.TimeoutError:
                     continue
-                except websockets.exceptions.ConnectionClosed:
-                    if reconnect_count < reconnect_attempts:
-                        reconnect_count += 1
-                        logger.warning(
-                            f"WebSocket disconnected, reconnecting "
-                            f"({reconnect_count}/{reconnect_attempts})"
-                        )
-                        await asyncio.sleep(2**reconnect_count)
-                        params = self._ohlc_params
-                        await self.close()
-                        await self.connect()
-                        if params:
-                            await self.subscribe_ohlc(*params)
-                        logger.info("Reconnection successful")
-                    else:
-                        logger.error(f"Max reconnection attempts ({reconnect_attempts}) reached")
-                        raise UpstreamError(
-                            "WebSocket connection lost and reconnection failed"
-                        ) from None
+                except (websockets.exceptions.ConnectionClosed, _SessionRevoked) as exc:
+                    reconnect_count += 1
+                    await self._reconnect(exc, reconnect_count, reconnect_attempts)
         finally:
             if self._ohlc_params:
                 await self.unsubscribe_ohlc()
+
+    async def _reconnect(self, cause: BaseException, attempt: int, max_attempts: int) -> None:
+        """Open a new connection after a disconnect and repeat the subscriptions.
+
+        When the disconnect says the session ended (close code 1008 / reason
+        "session revoked", or an ``error.invalid.session.token`` message) a new
+        session is started first: the cached one can still look valid locally.
+        Any other disconnect reconnects with the current tokens.
+        """
+        if attempt > max_attempts:
+            logger.error(f"Max reconnection attempts ({max_attempts}) reached")
+            raise UpstreamError("WebSocket connection lost and reconnection failed") from None
+
+        new_session = _needs_new_session(cause)
+        logger.warning(
+            f"WebSocket disconnected ({cause or type(cause).__name__}), reconnecting "
+            f"({attempt}/{max_attempts})" + (" with a new session" if new_session else "")
+        )
+        await asyncio.sleep(2**attempt)  # Exponential backoff
+
+        epics = list(self._subscribed_epics)
+        ohlc = self._ohlc_params
+        await self.close()
+        await self.connect(force_login=new_session)
+        if epics:
+            await self.subscribe(epics)
+        if ohlc:
+            await self.subscribe_ohlc(*ohlc)
+        logger.info("Reconnection successful")
 
     async def _send_ping(self) -> None:
         """Keep the connection alive using the documented application-level ping.
@@ -447,6 +510,8 @@ class WebSocketClient:
                     timeout = min(remaining, 10.0)  # Max 10s wait per message
 
                     message = await asyncio.wait_for(self._ws.recv(), timeout=timeout)
+                    if _is_invalid_session_message(message):
+                        raise _SessionRevoked()
 
                     # Parse and yield price tick
                     tick = self._parse_message(message)
@@ -457,28 +522,9 @@ class WebSocketClient:
                     # No message received, continue (normal for quiet periods)
                     continue
 
-                except websockets.exceptions.ConnectionClosed:
-                    # Connection lost, attempt reconnection
-                    if reconnect_count < reconnect_attempts:
-                        reconnect_count += 1
-                        logger.warning(
-                            f"WebSocket disconnected, reconnecting ({reconnect_count}/{reconnect_attempts})"
-                        )
-
-                        await asyncio.sleep(2**reconnect_count)  # Exponential backoff
-
-                        # Reconnect and resubscribe
-                        epics_to_restore = list(self._subscribed_epics)
-                        await self.close()
-                        await self.connect()
-                        await self.subscribe(epics_to_restore)
-
-                        logger.info("Reconnection successful")
-                    else:
-                        logger.error(f"Max reconnection attempts ({reconnect_attempts}) reached")
-                        raise UpstreamError(
-                            "WebSocket connection lost and reconnection failed"
-                        ) from None
+                except (websockets.exceptions.ConnectionClosed, _SessionRevoked) as exc:
+                    reconnect_count += 1
+                    await self._reconnect(exc, reconnect_count, reconnect_attempts)
 
         finally:
             # Cleanup: unsubscribe from all EPICs

@@ -139,8 +139,13 @@ class RiskLimitError(CapitalCLIError):
 class SessionError(CapitalCLIError):
     """Session-related error."""
 
-    def __init__(self, message: str, code: str = ErrorCode.SESSION_EXPIRED) -> None:
-        super().__init__(code, message)
+    def __init__(
+        self,
+        message: str,
+        code: str = ErrorCode.SESSION_EXPIRED,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(code, message, details)
 
 
 class RateLimitError(CapitalCLIError):

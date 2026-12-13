@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .config import get_config
-from .errors import SessionError, UpstreamError
+from .errors import CapitalCLIError, ErrorCode, SessionError, UpstreamError
 from .http_client import get_client
 from .models import SessionStatus, SessionTokens
 from .state import get_state_store
@@ -78,9 +78,51 @@ class SessionManager:
             selected_account_id=self.selected_account_id,
         )
 
-    async def _force_relogin(self) -> None:
-        """Re-login callback used by the HTTP client on auth expiry."""
-        await self.login(force=True)
+    async def _force_relogin(self, *, keep_account: bool = False) -> None:
+        """Re-login callback used by the HTTP client on auth expiry.
+
+        With ``keep_account`` (used before a request that changes something is
+        sent again) the new session must end on the account that was active
+        before. A new session starts on the default account, so the account is
+        selected again and then read back from the broker; if that cannot be
+        done or confirmed this raises ``AUTH_FAILED`` and nothing is retried.
+        """
+        if not keep_account:
+            await self.login(force=True)
+            return
+
+        expected = self.account_id
+        if expected is None:
+            raise SessionError(
+                "Authentication failed: the session has ended and the active account is "
+                "not known, so the request was not sent again. Log in and repeat it.",
+                code=ErrorCode.AUTH_FAILED,
+            )
+        try:
+            await self.login(force=True)
+            if self.account_id != expected:
+                await self._switch(expected, remember=False)
+            response = await self.client.get("/session")
+            data = response.json() if response.text else {}
+            active = data.get("accountId") if isinstance(data, dict) else None
+        except Exception as e:  # noqa: BLE001 - any failure means "do not retry"
+            reason = e.message if isinstance(e, CapitalCLIError) else str(e)
+            raise SessionError(
+                f"Authentication failed: the session has ended and could not be renewed on "
+                f"account {expected} ({reason}). The request was not sent again.",
+                code=ErrorCode.AUTH_FAILED,
+                details=dict(e.details) if isinstance(e, CapitalCLIError) else None,
+            ) from e
+        if active != expected:
+            if isinstance(active, str) and active:
+                self.account_id = active
+                self._persist_session()
+            raise SessionError(
+                f"Authentication failed: the session was renewed, but the broker reports "
+                f"account {active} as active instead of account {expected}. "
+                "The request was not sent again.",
+                code=ErrorCode.AUTH_FAILED,
+            )
 
     async def login(self, *, force: bool = False, account_id: str | None = None) -> dict[str, Any]:
         """
@@ -258,8 +300,17 @@ class SessionManager:
             if self.config.cap_persist_session:
                 self._state.clear_session()
 
-    async def ensure_logged_in(self) -> None:
-        """Ensure session is active, refresh if needed."""
+    async def ensure_logged_in(self, *, force: bool = False) -> None:
+        """Ensure session is active, refresh if needed.
+
+        ``force`` starts a new session even when the cached one looks valid
+        locally (the broker may have ended it: logout elsewhere, expiry).
+        """
+        if force:
+            logger.info("Forced re-login")
+            await self.login(force=True)
+            return
+
         if not self.tokens:
             logger.info("No session, logging in")
             await self.login()
