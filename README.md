@@ -60,7 +60,7 @@ session login` is mainly a connectivity/account check.
 - **Distinct exit codes per failure class** — scripts can branch on *why* a command failed (auth vs. risk-block vs. upstream error)
 - **Real-time streaming** — live price tables, price-level alerts, and portfolio snapshots over WebSocket
 - **Demo and live environments** — defaults to demo; live requires explicit opt-in
-- **Built-in rate limiting** — client-side token buckets respect Capital.com's 10 req/s global, 1 req/s session, and trading-burst limits
+- **Built-in rate limiting** — client-side token buckets keep to 10 req/s and 1 login/s; the broker's own limits (20 logins per 5 minutes per API key, 1000 order creations per hour) are reported as `RATE_LIMITED` when reached
 - **Session-token caching** — back-to-back commands reuse one login instead of re-authenticating (avoids HTTP 429); on by default, opt out with `CAP_PERSIST_SESSION=false`
 - **Embeddable SDK** — the same broker engine ships as an async Python library with a stable 0.x surface; see [Use as a library](#use-as-a-library)
 
@@ -387,7 +387,7 @@ capctl stream portfolio --duration 300 --interval 5        # snapshots for open 
 
 `stream portfolio` prints one snapshot at once, then at most one per `--interval` seconds as ticks arrive. Each snapshot re-reads your open positions, so P&L is the broker's figure. In `--json` each snapshot has `positions` (one row per position with `current_price` and `pnl`), `total_pnl`, `prices` (EPIC to the closing-side price: bid for a long, offer for a short; `null` before a price is known) and `timestamp`. With `CAP_WS_ENABLED=false` every stream command fails with `STREAMING_DISABLED` (exit 5).
 
-Streams stop after `--duration` seconds or Ctrl-C. Capital.com allows at most 40 concurrent EPIC subscriptions.
+Streams stop after `--duration` seconds or Ctrl-C. Capital.com allows at most 40 instruments per connection, counted separately for prices and for candles. A keep-alive ping goes out every 60 seconds, and a stream whose session ended on the broker side logs in again before it reconnects.
 
 ## Use cases
 
@@ -487,7 +487,7 @@ read-only, preview→execute, streaming, and risk-policy examples.
 | 4 | Safety policy block (trading disabled, dry-run, confirm required, EPIC not allowed, risk limit) |
 | 5 | Authentication/session failure, or streaming disabled (`STREAMING_DISABLED`) |
 | 6 | Local rate limit exceeded |
-| 7 | Broker / upstream API error |
+| 7 | Broker / upstream API error, including the broker's rate limit (`RATE_LIMITED`, HTTP 429) |
 | 8 | Preview not found, expired, already used, failed checks, or created on another account |
 | 130 | Interrupted (Ctrl-C) |
 

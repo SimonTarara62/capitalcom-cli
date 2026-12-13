@@ -6,6 +6,67 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-13
+
+Follows the Capital.com Open API documentation changes of November and
+December 2026. No endpoint or field changed; limits and disconnect rules are
+now stated precisely, and this release keeps to them.
+
+### Fixed
+- **Streams on a quiet market no longer lose the connection.** The broker
+  closes a streaming connection after 5 minutes without messages and the
+  keep-alive ping was sent at exactly 300 seconds. It now goes out every
+  60 seconds.
+- **A stream whose session ended reconnects.** When the broker closes with code
+  1008 (reason `session revoked`) or answers with `error.invalid.session.token`,
+  a new session is started before reconnecting and re-subscribing. Before, all
+  three reconnect attempts reused the dead session. Other close codes (4500,
+  1006) still reconnect with the current session.
+- **A trade call with an ended session is retried once.** A 401 on a request
+  that is not a GET (`execute-*`, `close`, `cancel`, `amend-*`, watchlist and
+  preference changes) now logs in again and sends the request once more, as
+  GET requests already did. A new session starts on the default account, so the
+  account that was active before is selected again and read back from the
+  broker first; if that cannot be done or confirmed, the call fails with
+  `AUTH_FAILED` and nothing is sent again. A retried trade never lands on
+  another account. `/session` itself (login, switch, logout) and 403 responses
+  are not retried.
+- **Requests no longer overtake a login.** A new session starts on the default
+  account and is then switched to the pinned or selected one; a request sent in
+  between went out on the default account. Requests now wait until the login
+  has finished, and requests that fail together share one new session instead
+  of logging in once each (logins are limited to 20 per 5 minutes per API key).
+- **Lists longer than 50.** `market sentiment` and `market search --epics`
+  (SDK: `MarketService.sentiment`, `MarketService.search(epics=...)`) send at
+  most 50 items per request, the broker's limit, and merge the results.
+- **Streams survive an account switch.** Switching to an account of another
+  type removes the subscriptions of every streaming connection of the session.
+  After a completed switch the price and candle subscriptions are sent again.
+
+### Added
+- **`RATE_LIMITED`.** HTTP 429 or `error.too-many.requests` from the broker
+  raises `RateLimitedError` (a subclass of `UpstreamError`) with the new error
+  code `RATE_LIMITED` and the broker's code in the message and in
+  `details["broker_error_code"]`, instead of a generic `UPSTREAM_ERROR`. It is
+  never retried automatically. The CLI exit code stays 7; `RATE_LIMITED_LOCAL`
+  (exit 6) remains the local limiter.
+- **Broker code in authentication failures.** A 401/403 keeps the broker's
+  code: `Authentication failed: 401 (error.invalid.details)`, also in
+  `details["broker_error_code"]`. For `error.invalid.api.key` the message adds
+  that the key does not exist or is paused and that a rejected key is not
+  checked again for up to a minute.
+- `SessionManager.ensure_logged_in(force=True)` starts a new session even when
+  the cached one looks valid locally; `SessionError` accepts `details`.
+
+### Documentation
+- Login limits (1 per second and 20 per 5 minutes per API key, shared by
+  everything that uses the key; 500 per 5 minutes per IP address), the order
+  creation limit (1000 per hour on live and demo, amends of pending orders
+  included), 10 requests per second per endpoint, the 40 instruments per
+  connection counted separately for prices and candles, and what keeps a
+  session active (a ping or a REST request) are described in
+  `docs/troubleshooting.md` and `docs/sdk.md`.
+
 ## [0.8.0] - 2026-11-29
 
 ### Changed
@@ -301,7 +362,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Persistent state for trade previews and the daily order counter.
 - Documentation: getting-started, use cases, troubleshooting, contributing.
 
-[Unreleased]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.8.0...v0.8.1
+[0.8.0]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.6.1...v0.6.2
 [0.4.0]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.3.0...v0.4.0

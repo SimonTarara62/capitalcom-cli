@@ -107,3 +107,17 @@ def test_preview_account_mismatch_exit_code():
     with pytest.raises(typer.Exit) as exc:
         run(out, _do)
     assert exc.value.exit_code == 8
+
+
+def test_broker_rate_limit_keeps_the_upstream_exit_code():
+    """A 429 exited with 7 before it had its own error code; scripts rely on it."""
+    from capital_cli.core.errors import RateLimitedError
+
+    out = Output(json_mode=True)
+
+    async def _do():
+        raise RateLimitedError("HTTP 429: error.too-many.requests", status_code=429)
+
+    with pytest.raises(typer.Exit) as exc:
+        run(out, _do)
+    assert exc.value.exit_code == 7

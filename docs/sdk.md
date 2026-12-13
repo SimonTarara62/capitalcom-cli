@@ -103,6 +103,41 @@ Switching to the account that is already active is not an error: the broker
 refuses it with `error.not-different.accountId`, and the switch returns `{}`
 and counts as done.
 
+### Sessions, re-login and errors
+
+- **A session that ended on the broker side.** A `GET` that is answered with 401
+  or 403 logs in again and is sent once more. Since 0.8.1 a request that changes
+  something (`POST`, `PUT`, `DELETE`, so every trade call) does the same on a
+  401, under one condition: a new session starts on the default account, so the
+  account that was active before is selected again and read back from the broker
+  first. If that cannot be done or confirmed, the call raises `SessionError`
+  with code `AUTH_FAILED` and the request is not sent again — a retried trade
+  never lands on another account. `/session` itself (login, switch, logout) is
+  never retried. "The account that was active before" is the one active when
+  the request was sent; if the account was switched while the request was in
+  flight, the call fails instead of being retried.
+- **Concurrent requests.** While a login is in flight (new session, then the
+  switch to the pinned or selected account) other requests wait, so nothing is
+  sent on a session that is not on its account yet. Requests that fail together
+  share one new session instead of logging in once each.
+- **Login failures** keep the broker's code: the message ends with it, and
+  `exc.details["broker_error_code"]` holds it (`error.invalid.api.key`: the key
+  does not exist or is paused, and a rejected key is not checked again for up to
+  a minute; `error.invalid.details`: wrong identifier or password).
+- **The broker's rate limit** (HTTP 429 or `error.too-many.requests`) raises
+  `RateLimitedError` — a subclass of `UpstreamError` with code `RATE_LIMITED`
+  and the broker code in the message and in `exc.details["broker_error_code"]`.
+  It is never retried automatically, and it keeps this code when it happens
+  during a re-login. `RATE_LIMITED_LOCAL` remains the code of the local limiter. Broker limits: logins 1 per second and 20 per 5 minutes per
+  API key (shared by everything that uses the key) and 500 per 5 minutes per IP
+  address; order creation 1000 per hour on live and demo, amends of pending
+  orders included; otherwise 10 requests per second per endpoint.
+- **Lists longer than 50.** `app.markets.sentiment(market_ids)` and
+  `app.markets.search(epics=...)` send at most 50 items per request (the broker's
+  limit) and merge the results in order.
+- `app.session.ensure_logged_in(force=True)` starts a new session even when the
+  cached one still looks valid locally.
+
 ## Preview → execute (places a real demo order)
 
 Trade execution goes through the same two-phase flow and the same safety gates
@@ -267,6 +302,23 @@ async for snap in app.stream.portfolio_snapshots(duration=60, interval=5):
   appear or disappear.
 - It ends at once, yielding nothing, when there are no open positions, and
   subscribes to at most 40 EPICs.
+
+Connection rules (all stream methods):
+
+- A keep-alive ping is sent every 60 seconds; the broker closes a connection
+  after 5 minutes without messages. Only this ping or a REST request keeps the
+  session active; other WebSocket messages do not.
+- On a disconnect the stream reconnects and repeats its subscriptions, up to 3
+  times. If the broker says the session ended — close code 1008, reason
+  `session revoked`, or a message with `error.invalid.session.token` — a new
+  session is started first. Other close codes (4500, 1006) reuse the current
+  one.
+- The limit of 40 instruments per connection is counted separately for prices
+  and for candles.
+- Switching to an account of another type removes the subscriptions of every
+  connection of the session, while the connections stay open. After each
+  completed `switch_account` the SDK repeats the price and candle subscriptions
+  of its connection, so a stream that outlives a switch keeps running.
 
 ## Risk policy
 

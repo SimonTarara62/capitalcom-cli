@@ -40,6 +40,8 @@ EXIT_CODES: dict[str, int] = {
     ErrorCode.AUTH_FAILED: 5,
     ErrorCode.STREAMING_DISABLED: 5,
     ErrorCode.RATE_LIMITED_LOCAL: 6,
+    # Broker-side HTTP 429: exit code unchanged from when it was an UPSTREAM_ERROR.
+    ErrorCode.RATE_LIMITED: 7,
     ErrorCode.BROKER_REJECTED: 7,
     ErrorCode.UPSTREAM_ERROR: 7,
     ErrorCode.UPSTREAM_TIMEOUT: 7,
