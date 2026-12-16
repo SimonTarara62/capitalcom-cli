@@ -370,6 +370,89 @@ def test_permission_error_without_lock_file_surfaces_promptly(state_file, monkey
     assert "Remove it" not in str(excinfo.value)
 
 
+def test_lock_that_vanishes_after_a_permission_error_is_tried_again(state_file, monkeypatch):
+    # Windows refuses to create a file whose old copy is still being deleted. By the time
+    # the code looks, that copy can be gone: the refusal is over, not a missing permission.
+    from capital_cli.core import state as state_mod
+
+    real_open = state_mod.os.open
+    refusals = iter([PermissionError(13, "Permission denied")] * 2)
+
+    def flaky_open(path, *args, **kwargs):
+        if str(path) == str(_lock_path(state_file)):
+            for refusal in refusals:
+                raise refusal
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(state_mod.os, "open", flaky_open)
+    preview = _make_preview()
+    state_mod.StateStore().save_preview(preview)
+
+    assert next(refusals, None) is None  # both refusals were met
+    assert state_mod.StateStore().load_preview(preview.preview_id) is not None
+    assert not _lock_path(state_file).exists()
+
+
+def _run_together(*workers) -> list[str]:
+    """Run the workers at the same moment; return the tracebacks of those that failed."""
+    import threading
+    import traceback
+
+    barrier = threading.Barrier(len(workers))
+    failures: list[str] = []
+
+    def run(worker) -> None:
+        barrier.wait()
+        try:
+            worker()
+        except Exception:  # noqa: BLE001 - returned to the test
+            failures.append(traceback.format_exc())
+
+    threads = [threading.Thread(target=run, args=(w,)) for w in workers]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return failures
+
+
+def test_many_writers_never_fail_on_the_lock_file(state_file):
+    from capital_cli.core.state import StateStore
+
+    def write() -> None:
+        store = StateStore(state_file)
+        for _ in range(40):
+            store.increment_order_count("2026-12-16")
+
+    failures = _run_together(*[write] * 8)
+
+    assert not failures, f"{len(failures)} of 8 writers failed:\n" + "\n".join(failures)
+    assert StateStore(state_file).get_order_count("2026-12-16") == 8 * 40
+
+
+def test_readers_and_a_writer_do_not_disturb_each_other(state_file):
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    StateStore(state_file).save_preview(preview)
+    missed: list[int] = []
+
+    def write() -> None:
+        store = StateStore(state_file)
+        for _ in range(200):
+            store.increment_order_count("2026-12-16")
+
+    def read() -> None:
+        store = StateStore(state_file)
+        missed.append(sum(store.load_preview(preview.preview_id) is None for _ in range(400)))
+
+    failures = _run_together(write, read, read, read)
+
+    assert not failures, f"{len(failures)} failed:\n" + "\n".join(failures)
+    assert missed == [0, 0, 0]  # a stored preview is never reported as missing
+    assert StateStore(state_file).get_order_count("2026-12-16") == 200
+
+
 def test_corrupt_claimed_record_is_refused_not_overwritten(state_file):
     import json
 
