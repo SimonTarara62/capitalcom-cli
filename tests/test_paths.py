@@ -109,7 +109,9 @@ def _is_checked(node: ast.AST | None, values: dict[str, list[ast.AST]]) -> bool:
     if isinstance(node, ast.Name):
         return bool(values.get(node.id)) and all(_is_checked(v, {}) for v in values[node.id])
     return isinstance(node, ast.Constant) or (
-        isinstance(node, ast.Call) and ast.unparse(node.func) == "item_path"
+        isinstance(node, ast.Call)
+        and ast.unparse(node.func) == "item_path"
+        and all(isinstance(a, ast.Constant) for a in node.args)
     )
 
 
@@ -137,6 +139,8 @@ def _unchecked_paths(code: str) -> list[str]:
                 values.setdefault(ast.unparse(node.target), []).append(node.value)
             elif isinstance(node, ast.AugAssign):
                 values.setdefault(ast.unparse(node.target), []).append(node)
+            elif isinstance(node, ast.arg):
+                values.setdefault(node.arg, []).append(node)
         if function.name in PASSES_A_PATH:
             values["path"] = [ast.Constant("checked where it is called")]
         for node in ast.walk(function):
@@ -177,11 +181,19 @@ def _unchecked_paths(code: str) -> list[str]:
         'path = "/a/"; path += x; client.get(path)',
         'path = item_path("/a", x=x); path = path + x; client.get(path)',
         'client.get("/a" if x else x)',
+        'client.get(item_path(f"/a/{x}", y=x))',
+        'client.get(item_path("/a/" + x))',
+        "client.get(item_path(x))",
         '_submit_claimed_order(risk, "id", x, {}, None)',
     ],
 )
 def test_the_search_finds_an_unchecked_path(body):
     assert len(_unchecked_paths(f"class A:\n    def f(self, x): {body}")) == 1
+
+
+def test_the_search_finds_a_parameter_that_is_only_sometimes_checked():
+    body = 'if x: path = item_path("/a", x=x)\n    client.get(path)'
+    assert len(_unchecked_paths(f"def f(x, path):\n    {body}")) == 1
 
 
 @pytest.mark.parametrize(
@@ -206,3 +218,40 @@ def test_every_request_path_is_fixed_or_built_by_item_path():
         and (paths := _unchecked_paths(file.read_text(encoding="utf-8")))
     }
     assert found == {}, "use capital_cli.core.paths.item_path for a path with an identifier"
+
+
+def _starts_a_path(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and str(node.value).startswith("/")
+
+
+def _builds_a_path(node: ast.AST) -> bool:
+    """Whether this expression puts something behind a text that starts with a slash."""
+    if isinstance(node, ast.JoinedStr):
+        return len(node.values) > 1 and _starts_a_path(node.values[0])
+    if isinstance(node, ast.BinOp):
+        return isinstance(node.op, ast.Add | ast.Mod) and _starts_a_path(node.left)
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("format", "join")
+        and _starts_a_path(node.func.value)
+    )
+
+
+@pytest.mark.parametrize(
+    "code", ['f"/a/{x}"', '"/a/" + x', '"/a/%s" % x', '"/a/{}".format(x)', '"/".join(x)']
+)
+def test_the_second_search_finds_every_way_to_build_a_path(code):
+    assert any(_builds_a_path(node) for node in ast.walk(ast.parse(code)))
+
+
+def test_no_path_is_built_outside_the_helper():
+    """Also finds a path that goes to a client under a name the search above does not know."""
+    found = [
+        f"{file.relative_to(PACKAGE)}:{node.lineno}"
+        for file in sorted(PACKAGE.rglob("*.py"))
+        if file != PACKAGE / "core" / "paths.py"
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8")))
+        if _builds_a_path(node)
+    ]
+    assert found == [], "use capital_cli.core.paths.item_path for a path with an identifier"
