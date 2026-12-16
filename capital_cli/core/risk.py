@@ -26,6 +26,7 @@ from .models import (
     PreviewWorkingOrderRequest,
     RiskCheck,
 )
+from .paths import item_path
 from .state import get_state_store
 
 logger = logging.getLogger(__name__)
@@ -122,7 +123,7 @@ class RiskEngine:
 
     async def _get_market_details(self, epic: str) -> dict[str, Any]:
         """Fetch market details including dealing rules."""
-        response = await self.client.get(f"/markets/{epic}")
+        response = await self.client.get(item_path("/markets", epic=epic))
         return response.json()
 
     def _validate_size(

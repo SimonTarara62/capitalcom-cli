@@ -6,6 +6,7 @@ from typing import Any
 
 from capital_cli.core.errors import CapitalCLIError, ErrorCode
 from capital_cli.core.http_client import WAIT_BEFORE_REPEATING, get_client
+from capital_cli.core.paths import item_path
 from capital_cli.core.utils import poll_until
 
 
@@ -16,8 +17,9 @@ async def get_confirmation(deal_reference: str) -> dict[str, Any]:
     path, this does NOT normalize ``dealStatus`` to ``status`` — it returns the
     broker payload verbatim, matching the CLI's historical non-wait behavior.
     """
+    path = item_path("/confirms", deal_reference=deal_reference)
     client = get_client()
-    return (await client.get(f"/confirms/{deal_reference}")).json()
+    return (await client.get(path)).json()
 
 
 async def wait_for_confirmation(
@@ -31,10 +33,11 @@ async def wait_for_confirmation(
     The returned dict normalizes ``status`` to the ``dealStatus`` value so
     callers can uniformly check ``confirmation["status"]``.
     """
+    path = item_path("/confirms", deal_reference=deal_reference)
     client = get_client()
 
     async def check() -> dict[str, Any]:
-        return (await client.get(f"/confirms/{deal_reference}")).json()
+        return (await client.get(path)).json()
 
     def done(data: dict[str, Any]) -> bool:
         return data.get("dealStatus") in ("ACCEPTED", "REJECTED")

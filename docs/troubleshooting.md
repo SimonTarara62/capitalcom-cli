@@ -124,6 +124,12 @@ login that never chose an account. The old version did not save whose account it
 so each login first takes it over. The same two ways out apply, once per login and
 environment.
 
+### Exit 2: "deal_id must not be empty" / "epic must not contain a slash or backslash"
+Error code `INVALID_REQUEST`. The EPIC or ID cannot be used in a request, and nothing was
+sent for it. The message names the argument. Copy the value exactly as `market search`,
+`trade positions`, `trade orders` or `watchlist list` shows it, and check that a variable
+in a script is not empty.
+
 ### Exit 2: "Preview ... is a working-order preview. Execute it as a working order."
 Error code `INVALID_REQUEST`. The preview was made with `trade preview-order`;
 run `trade execute-order` with it. Nothing was sent and the preview is still

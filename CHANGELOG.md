@@ -49,6 +49,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   environment) keeps its own login: an account selected in one is not selected in the
   other. An older version you go back to continues with the account that was last
   selected in it, so select the account again.
+- **Identifiers are checked and encoded before they go into a request path.** This
+  concerns EPICs, deal IDs, deal references, watchlist IDs, market IDs and navigation
+  node IDs. A value that is empty, is not text, is `.` or `..`, or contains a slash, a
+  backslash, a line break or another invisible character is refused with
+  `INVALID_REQUEST` (exit code 2) before anything is sent or counted. Other special
+  characters are encoded. Pass an identifier as the broker gives it, not already encoded.
 - **Windows: several `capctl` processes or threads can use the state file at
   the same time.** Windows refuses for a moment to create, replace or open a
   file that is in use or being deleted. Taking the lock or writing the file
