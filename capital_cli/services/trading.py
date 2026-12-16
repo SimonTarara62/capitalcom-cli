@@ -232,8 +232,9 @@ async def _complete(
             try:
                 confirmation = await wait_for_confirmation(reference, timeout_s=timeout_s)
             except Exception as exc:  # noqa: BLE001 - whatever it is, the request was sent
-                logger.warning(f"The confirmation of {reference} could not be read: {exc}")
                 confirmation = unconfirmed("The confirmation could not be read.", exc)
+                reason = confirmation["error"]["message"]
+                logger.warning(f"The confirmation of {reference} could not be read: {reason}")
             data["confirmation"] = confirmation
         # A cancellation from the meantime is raised here, where it is reported. Without
         # this it would silently replace the result when the task ends.

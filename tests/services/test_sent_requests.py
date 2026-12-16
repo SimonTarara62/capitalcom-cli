@@ -148,11 +148,11 @@ async def test_session_lost_after_the_request_does_not_hide_it(on_b, change):
     assert on_b.broker.done == [(*change, "B")]
 
 
-async def test_rate_limited_confirmation_does_not_ask_to_send_the_request_again(on_b):
+async def test_rate_limited_confirmation_does_not_ask_to_send_the_request_again(on_b, caplog):
     _answer(on_b, CONFIRM, _Http(429, {"errorCode": "error.too-many.requests"}))
     confirmation = (await _send(on_b, ORDER))["confirmation"]
-    assert "rate limit" in confirmation["error"]["message"]
-    assert "again" not in confirmation["error"]["message"]
+    for text in (confirmation["error"]["message"], caplog.text):
+        assert "rate limit" in text and "again" not in text
 
 
 async def test_reading_a_confirmation_alone_still_reports_its_error(on_b):
@@ -252,8 +252,9 @@ async def test_refusal_is_reported_when_the_claim_cannot_be_undone(on_b, change)
         await task
 
 
+@pytest.mark.parametrize("refused", [False, True], ids=["accepted", "refused"])
 @every_execute
-async def test_claim_and_count_are_one_write(on_b, change, monkeypatch):
+async def test_claim_and_count_are_one_write(on_b, change, refused, monkeypatch):
     preview_id, seen = _preview(on_b, change), []
     write = on_b.risk.state._write
 
@@ -263,8 +264,11 @@ async def test_claim_and_count_are_one_write(on_b, change, monkeypatch):
         write(data)
 
     monkeypatch.setattr(on_b.risk.state, "_write", record)
-    await _send(on_b, change, preview_id=preview_id)
+    if refused:
+        _answer(on_b, change, _Http(400, {"errorCode": "error.invalid.stoploss"}))
+    await _finish(_send(on_b, change, preview_id=preview_id))
     assert (True, 1) in seen and (True, 0) not in seen and (False, 1) not in seen
+    assert seen[-1] == ((False, 0) if refused else (True, 1))
 
 
 @pytest.mark.parametrize("reuse", ["block", "allow"])
@@ -398,11 +402,19 @@ async def test_interrupted_while_the_order_is_recorded_says_that_it_was_sent(
     assert [line["deal_reference"] for line in _audit(on_b)] == ["ref"]
 
 
+@pytest.mark.parametrize("resent", [False, True], ids=["first", "after_401"])
 @every_change
-async def test_interrupted_request_says_that_it_may_have_been_processed(on_b, change, caplog):
+async def test_interrupted_request_says_that_it_may_have_been_processed(
+    on_b, change, resent, caplog
+):
     hold = on_b.broker.hold(change)
     task = asyncio.create_task(_send(on_b, change))
     await hold.arrived.wait()
+    if resent:
+        hold.refusal = _Http(401, {"errorCode": "error.invalid.session.token"})
+        again = on_b.broker.hold(change)
+        hold.release.set()
+        await again.arrived.wait()
     with caplog.at_level(logging.ERROR):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

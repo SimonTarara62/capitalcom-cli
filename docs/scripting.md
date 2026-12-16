@@ -47,7 +47,7 @@ Branch on them directly:
 ```bash
 RESULT=$(capctl --json trade execute-position "$PREVIEW" --yes)
 case $? in
-  0) echo "$RESULT" | jq -r .confirmation.status ;;  # ACCEPTED, REJECTED or TIMEOUT (unknown)
+  0) printf '%s\n' "$RESULT" | jq -r .confirmation.status ;;  # ACCEPTED, REJECTED or TIMEOUT (unknown)
   4) echo "blocked by safety policy" ;;
   5) echo "auth problem" ;;
   7) echo "broker error — check positions and orders before you send it again" ;;

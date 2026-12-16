@@ -19,7 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `execute-*`, `close`, `cancel` and `amend-*` failed as if nothing had been sent,
   and the deal reference was lost. They now return the result with the deal reference
   and the confirmation status `TIMEOUT`; `confirmation.error` holds the reason (#46).
-  **Scripts:** these commands then exit with 0, no longer with 5 or 7. Exit code 0
+  **Scripts:** these commands then exit with 0, no longer with 1, 5 or 7. Exit code 0
   means that the request was sent; read `confirmation.status` for what became of it.
   An answer without a deal reference has the status `TIMEOUT` as well.
 - **An order is counted before it is sent.** An order that fails now counts towards

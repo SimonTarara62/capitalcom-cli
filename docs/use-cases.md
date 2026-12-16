@@ -150,7 +150,7 @@ Exit codes are designed for this — branch on the failure *class*:
 ```bash
 RESULT=$(capctl --json trade execute-position "$PREVIEW_ID" --yes)
 case $? in
-  0) echo "$RESULT" | jq -r .confirmation.status ;;  # ACCEPTED, REJECTED or TIMEOUT (unknown)
+  0) printf '%s\n' "$RESULT" | jq -r .confirmation.status ;;  # ACCEPTED, REJECTED or TIMEOUT (unknown)
   4) echo "blocked by safety policy — not an error, the guardrails worked" ;;
   5) echo "auth problem — check credentials" ;;
   7) echo "broker error — check positions and orders before you send it again" ;;

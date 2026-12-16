@@ -271,9 +271,12 @@ Once the broker took a request (`execute_*`, `close_position`, `cancel_order`,
 `amend_*`), the call returns a result and does not raise. If the confirmation or the
 broker's answer cannot be read, or the answer has no deal reference, the confirmation's
 status is `TIMEOUT` as well, with the reason in `confirmation["error"]` (`code`,
-`message`). Only cancelling the task still ends the call. An error in the log then says
-that the request was sent, with the deal reference if the answer had arrived; the audit
-log (`CAP_AUDIT_LOG`) has it too.
+`message`).
+
+Only cancelling the task still ends the call without a result. If the answer had
+arrived, an error in the log says that the request was sent and names the deal
+reference, and the audit log (`CAP_AUDIT_LOG`) has it too. If not, the error in the log
+says that the broker may have processed the request.
 
 When no complete answer arrives, or the broker answers with an HTTP 5xx, the call raises
 `UpstreamError`, and the message says that the broker may have processed the request.
