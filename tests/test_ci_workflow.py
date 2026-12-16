@@ -15,11 +15,11 @@ from tests._workflows import all_names, load, run_text, text, uses_lines, write_
 ROOT = Path(__file__).resolve().parents[1]
 CI_DIR = ROOT / "ci"
 
-# Workflows that do not follow the rules below yet; the tasks that convert them empty this set.
-NOT_YET = {"release.yml"}
 # Workflows that run only shell steps and use no action.
 NO_USES = {"homebrew-bump.yml"}
-CHECKED = [name for name in all_names() if name not in NOT_YET]
+CHECKED = all_names()
+# The one workflow whose jobs hold write or identity rights (tests/test_release_workflow.py).
+RELEASE = "release.yml"
 
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}\s+#\s*v\d+(\.\d+){0,2}\S*$")
 LOCAL_WORKFLOW = re.compile(r"^\$/\.github/workflows/[\w.-]+\.yml$")
@@ -43,8 +43,8 @@ def _commands(run: str) -> list[str]:
 # --- every workflow -------------------------------------------------------------------------
 
 
-def test_the_rules_cover_the_new_workflows():
-    assert {"ci.yml", "build.yml"} <= set(CHECKED)
+def test_the_rules_cover_every_workflow():
+    assert {"ci.yml", "build.yml", "homebrew-bump.yml", RELEASE} <= set(CHECKED)
 
 
 def test_every_checked_workflow_declares_read_only_workflow_permissions():
@@ -109,8 +109,10 @@ def test_every_job_has_a_timeout():
                 assert isinstance(job.get("timeout-minutes"), int), (name, job_id)
 
 
-def test_no_job_holds_a_write_scope():
+def test_no_job_outside_the_release_workflow_holds_a_write_scope():
     for name in CHECKED:
+        if name == RELEASE:
+            continue
         for job_id, job in load(name)["jobs"].items():
             assert write_scopes(job) == {}, (name, job_id)
 
