@@ -34,6 +34,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Text from the broker no longer breaks the table output.** Square brackets in it
   were taken for formatting: the text disappeared, or the command ended with a
   traceback.
+- **Demo and live each keep their own login and selected account.** The state file
+  had room for one login. A single `--live` command replaced the demo login, the
+  account selected for demo was forgotten, and the next demo order ran on the default
+  account; the other way round as well.
+- **A saved login is no longer used for another `CAP_IDENTIFIER`.** `capctl --env-file
+  other.env …` could run on the login saved for someone else, orders included. A saved
+  login now belongs to one environment and one `CAP_IDENTIFIER`.
+
+  **Updating from 0.8.0 or 0.8.1:** the first command logs in again and takes over the
+  account selected in the state file. Older versions did not save the selection, so
+  select the account again after updating from one of them. From then on an older
+  version that uses the same state file (for example an MCP server in another Python
+  environment) keeps its own login: an account selected in one is not selected in the
+  other. An older version you go back to continues with the account that was last
+  selected in it, so select the account again.
 - **Windows: several `capctl` processes or threads can use the state file at
   the same time.** Windows refuses for a moment to create, replace or open a
   file that is in use or being deleted. Taking the lock or writing the file

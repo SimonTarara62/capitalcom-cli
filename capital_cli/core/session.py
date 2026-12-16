@@ -1,6 +1,7 @@
 """Session management for Capital.com API."""
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -37,6 +38,15 @@ def _switch_refused(exc: BaseException) -> bool:
     return isinstance(status, int) and 400 <= status <= 499
 
 
+def session_owner(env: str, identifier: str) -> str:
+    """Whose saved login it is: one environment and one Capital.com login (hashed).
+
+    The API key is not part of it: after a new key the remembered account still applies.
+    """
+    login = hashlib.sha256(identifier.strip().lower().encode()).hexdigest()
+    return f"{env}:{login[:16]}"
+
+
 class SessionManager:
     """
     Manages session lifecycle for Capital.com API.
@@ -64,6 +74,7 @@ class SessionManager:
         # Called after the broker switched the active account (see _switch).
         self._account_switch_listeners: list[Callable[[], Awaitable[None]]] = []
         self._state = get_state_store()
+        self._owner = session_owner(self.config.cap_env.value, self.config.cap_identifier)
         if self.config.cap_persist_session:
             self._restore_session()
 
@@ -89,7 +100,7 @@ class SessionManager:
 
     def _restore_session(self) -> None:
         """Adopt cached tokens from the state file if present and not expired."""
-        cached = self._state.load_session(self.config.cap_env.value)
+        cached = self._state.load_session(self._owner)
         if not cached:
             return
         try:
@@ -104,14 +115,14 @@ class SessionManager:
                 self.selected_account_id = selected
             if tokens.is_expired():
                 if not self.selected_account_id:
-                    self._state.clear_session()
+                    self._state.clear_session(self._owner)
                 return
             self.tokens = tokens
             self.client.session_tokens = tokens
             self.account_id = cached.get("account_id")
         except Exception:  # noqa: BLE001 - corrupt entry is equivalent to no cached session
             logger.warning("Discarding corrupt cached session entry")
-            self._state.clear_session()
+            self._state.clear_session(self._owner)
             return
 
     def _persist_session(self, *, usable: bool = True) -> None:
@@ -124,7 +135,7 @@ class SessionManager:
             return
         last_used_at = self.tokens.last_used_at if usable else _LONG_AGO
         self._state.save_session(
-            env=self.config.cap_env.value,
+            self._owner,
             cst=self.tokens.cst,
             x_security_token=self.tokens.x_security_token,
             last_used_at=last_used_at.isoformat(),
@@ -480,7 +491,7 @@ class SessionManager:
         self.selected_account_id = None
         if not self.tokens:
             if self.config.cap_persist_session:
-                self._state.clear_session()
+                self._state.clear_session(self._owner)
             logger.debug("Not logged in, nothing to logout")
             return
 
@@ -495,7 +506,7 @@ class SessionManager:
             self.account_id = None
             self.client.session_tokens = None
             if self.config.cap_persist_session:
-                self._state.clear_session()
+                self._state.clear_session(self._owner)
 
     async def ensure_logged_in(self, *, force: bool = False) -> None:
         """Ensure session is active, refresh if needed.

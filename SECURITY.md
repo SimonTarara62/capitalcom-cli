@@ -81,8 +81,12 @@ state file (`~/.config/capital-cli/state.json`, mode `0600`) so rapid,
 back-to-back commands reuse one login instead of re-authenticating each time
 (which trips Capital.com's login-rate limit and returns HTTP 429). These are
 session tokens, **not** your API key or API password — those are never written
-to the state file. The cache is environment-scoped (a demo session is never
-reused for live) and is cleared on `capctl session logout`. Set
+to the state file. Each saved login belongs to one environment and one Capital.com
+login, so a demo session is never reused for live, nor one login's session for
+another. The login name is stored only as a shortened SHA-256 hash. `capctl session
+logout` clears the saved login of the environment and login it is run with. A login
+saved by version 0.8.1 or older is neither used nor cleared; its tokens end by
+themselves 10 minutes after their last use. Set
 `CAP_PERSIST_SESSION=false` to keep tokens in-process only.
 
 ## Operating safely

@@ -209,33 +209,61 @@ class StateStore:
             _add_orders(data, date, by)
             self._write(data)
 
-    # ----- session tokens (issue #10) -----
+    # ----- saved logins (issue #10), one per owner (see session.session_owner) -----
 
-    def save_session(self, *, env: str, cst: str, x_security_token: str,
+    def save_session(self, owner: str, *, cst: str, x_security_token: str,
                      last_used_at: str, account_id: str | None,
                      selected_account_id: str | None = None) -> None:
         with self._locked():
             data = self._read()
-            data["session"] = {
-                "env": env, "cst": cst, "x_security_token": x_security_token,
+            _sessions(data)[owner] = {
+                "cst": cst, "x_security_token": x_security_token,
                 "last_used_at": last_used_at, "account_id": account_id,
                 "selected_account_id": selected_account_id,
             }
             self._write(data)
 
-    def load_session(self, env: str) -> dict[str, Any] | None:
-        sess = self._read().get("session")
-        if not isinstance(sess, dict) or sess.get("env") != env:
-            return None
-        if not sess.get("cst") or not sess.get("x_security_token"):
+    def load_session(self, owner: str) -> dict[str, Any] | None:
+        data = self._read()
+        sessions = _sessions(data)
+        if owner not in sessions:
+            return _from_old_session(data, owner)
+        sess = sessions[owner]
+        if not isinstance(sess, dict) or not sess.get("cst") or not sess.get("x_security_token"):
             return None
         return sess
 
-    def clear_session(self) -> None:
+    def clear_session(self, owner: str) -> None:
         with self._locked():
             data = self._read()
-            if data.pop("session", None) is not None:
-                self._write(data)
+            # Empty, not removed: the next load would take over an old record again.
+            _sessions(data)[owner] = {}
+            self._write(data)
+
+
+def _sessions(data: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(data.get("sessions"), dict):
+        data["sessions"] = {}
+    return data["sessions"]
+
+
+def _from_old_session(data: dict[str, Any], owner: str) -> dict[str, Any] | None:
+    """The account selected in the single record of versions up to 0.8.1, as an expired session.
+
+    Only for an ``owner`` without a record of its own. The old one does not say whose login
+    it is, so its tokens are never used. It stays in the file: an older version may share
+    the file, and would go on with the default account if its record were gone.
+    """
+    old = data.get("session")
+    if not isinstance(old, dict) or old.get("env") != owner.partition(":")[0]:
+        return None
+    selected = old.get("selected_account_id")
+    if not selected:
+        return None
+    return {
+        "cst": "", "x_security_token": "", "last_used_at": "1970-01-01T00:00:00+00:00",
+        "account_id": None, "selected_account_id": selected,
+    }
 
 
 def _add_orders(data: dict[str, Any], date: str, by: int) -> None:
