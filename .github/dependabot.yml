@@ -1,0 +1,29 @@
+version: 2
+updates:
+  # The version ranges in pyproject.toml are open, so this acts only when a range has an upper
+  # limit that a new release exceeds.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    versioning-strategy: "increase-if-necessary"
+    # This entry also reads the .txt and .in files in ci/; the uv entry below owns them.
+    exclude-paths: ["ci/**"]
+    cooldown:
+      default-days: 7
+  # The hash-pinned build tools in ci/: uv recompiles the "uv pip compile" files.
+  - package-ecosystem: "uv"
+    directory: "/ci"
+    schedule:
+      interval: "weekly"
+    groups:
+      ci-tools:
+        patterns: ["*"]
+    cooldown:
+      default-days: 7
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7

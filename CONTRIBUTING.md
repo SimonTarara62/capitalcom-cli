@@ -22,6 +22,19 @@ ruff check capital_cli tests   # lint
 mypy capital_cli       # type-check the whole package
 ```
 
+`make check` runs all three (lint + typecheck + test). If you changed a
+command, `make docs` regenerates `docs/CLI.md`.
+
+CI runs on every pull request. The `required checks` job passes only when all
+of these pass: `test` (the checks above on Python 3.10, 3.11 and 3.12, on
+Linux and Windows, plus a check that `docs/CLI.md` is up to date), `zizmor`
+(a lint of the workflow files), `build` (the wheel and the sdist, built with
+the pinned tools in `ci/`) and `wheel smoke` (the built wheel, installed and
+started on Python 3.10 and 3.12). On pull
+requests, `dependency review` fails when a change adds a dependency with a
+known vulnerability of moderate severity or higher. Releasing is described in
+[RELEASING.md](RELEASING.md); contributors do not need it.
+
 There is also an opt-in end-to-end suite that hits the real demo API and
 needs credentials in `.env`:
 

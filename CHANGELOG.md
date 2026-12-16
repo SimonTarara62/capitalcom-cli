@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **Releases are built with pinned tools, carry signed provenance, and can be
+  verified.** Each GitHub Release holds the wheel, the source distribution,
+  `SHA256SUMS` and a signed provenance bundle; "Verifying a release" in
+  `SECURITY.md` shows how to check them. The maintainer's steps are in
+  `RELEASING.md`. No change to the CLI or the SDK.
+
 ## [0.8.1] - 2026-12-13
 
 Follows the Capital.com Open API documentation changes of November and
