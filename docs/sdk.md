@@ -88,7 +88,9 @@ older rows.
 `app.session.switch_account(account_id)` (or `login(account_id=...)`) records the
 choice in `app.session.selected_account_id`, and it is re-applied after every
 re-login (and, with `CAP_PERSIST_SESSION=true`, across processes) until
-`logout()`. Precedence: an explicit argument, then `CAP_DEFAULT_ACCOUNT_ID`, then
+`logout()`. The choice belongs to one environment and one Capital.com login
+(`CAP_IDENTIFIER`): demo and live each keep their own, and a new API key does not
+change it. Precedence: an explicit argument, then `CAP_DEFAULT_ACCOUNT_ID`, then
 the remembered selection. A switch that fails is not remembered.
 
 Only an explicit choice is remembered. A pinned account (`CAP_DEFAULT_ACCOUNT_ID`;

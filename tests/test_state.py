@@ -336,9 +336,9 @@ def test_lock_file_absent_after_every_write_method(state_file):
     assert not lock.exists()
     store.increment_order_count("2026-11-29")
     assert not lock.exists()
-    store.save_session(env="demo", cst="c", x_security_token="x", last_used_at="t", account_id=None)
+    store.save_session("demo:1", cst="c", x_security_token="x", last_used_at="t", account_id=None)
     assert not lock.exists()
-    store.clear_session()
+    store.clear_session("demo:1")
     assert not lock.exists()
 
 

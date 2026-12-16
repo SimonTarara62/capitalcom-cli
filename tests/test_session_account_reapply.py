@@ -7,6 +7,8 @@ import pytest
 from capital_cli.core import session as session_mod
 from capital_cli.core.models import SessionTokens
 
+OWNER = session_mod.session_owner("demo", "id@example.com")
+
 
 class _Resp:
     def __init__(self, payload=None, headers=None):
@@ -203,11 +205,11 @@ async def test_selection_persisted_and_survives_expired_tokens(env):
     await sm.switch_account("B")
     from capital_cli.core.state import get_state_store
 
-    rec = get_state_store().load_session("demo")
+    rec = get_state_store().load_session(OWNER)
     assert rec["selected_account_id"] == "B"
     stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
     get_state_store().save_session(
-        env="demo", cst="C", x_security_token="X", last_used_at=stale,
+        OWNER, cst="C", x_security_token="X", last_used_at=stale,
         account_id="B", selected_account_id="B",
     )
     sm2 = session_mod.SessionManager()
@@ -225,7 +227,7 @@ async def test_legacy_record_without_selection_restores(env):
 
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
-        env="demo", cst="C", x_security_token="X", last_used_at=now, account_id="A"
+        OWNER, cst="C", x_security_token="X", last_used_at=now, account_id="A"
     )
     sm = session_mod.SessionManager()
     assert sm.tokens is not None
@@ -239,7 +241,7 @@ async def test_logout_clears_persisted_selection(env):
     await sm.login()
     await sm.switch_account("B")
     await sm.logout()
-    assert get_state_store().load_session("demo") is None
+    assert get_state_store().load_session(OWNER) is None
 
 
 async def test_selection_not_restored_across_environments(env):
@@ -247,7 +249,7 @@ async def test_selection_not_restored_across_environments(env):
 
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
-        env="live", cst="C", x_security_token="X", last_used_at=now,
+        session_mod.session_owner("live", "id@example.com"), cst="C", x_security_token="X", last_used_at=now,
         account_id="B", selected_account_id="B",
     )
     sm = session_mod.SessionManager()  # demo
@@ -288,7 +290,7 @@ async def test_non_string_selection_in_record_is_ignored(env):
 
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
-        env="demo", cst="C", x_security_token="X", last_used_at=now,
+        OWNER, cst="C", x_security_token="X", last_used_at=now,
         account_id="A", selected_account_id=["B"],  # type: ignore[arg-type]
     )
     sm = session_mod.SessionManager()
@@ -307,7 +309,7 @@ async def test_pin_without_prior_selection_is_not_remembered(monkeypatch, tmp_pa
     await sm.login()
     assert sm.account_id == "P"
     assert sm.selected_account_id is None
-    rec = get_state_store().load_session("demo")
+    rec = get_state_store().load_session(OWNER)
     assert rec["account_id"] == "P"
     assert rec.get("selected_account_id") is None
 
@@ -319,9 +321,9 @@ async def test_pin_then_unpinned_process_with_expired_tokens_sends_no_put(monkey
     sm = _sm()
     await sm.login()
     stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
-    rec = get_state_store().load_session("demo")
+    rec = get_state_store().load_session(OWNER)
     get_state_store().save_session(
-        env="demo", cst="C", x_security_token="X", last_used_at=stale,
+        OWNER, cst="C", x_security_token="X", last_used_at=stale,
         account_id=rec["account_id"], selected_account_id=rec.get("selected_account_id"),
     )
     _env(monkeypatch, tmp_path)  # same state file, no pin
@@ -347,7 +349,7 @@ async def test_pin_keeps_earlier_selection_then_unpinned_relogin_reapplies_it(
     assert sm2.selected_account_id == "B"
     from capital_cli.core.state import get_state_store
 
-    assert get_state_store().load_session("demo")["selected_account_id"] == "B"
+    assert get_state_store().load_session(OWNER)["selected_account_id"] == "B"
     _env(monkeypatch, tmp_path)
     sm3 = _sm(_Client("A"))
     assert sm3.selected_account_id == "B"
@@ -362,7 +364,7 @@ async def test_live_token_reconcile_with_pin_does_not_record_selection(monkeypat
     _env(monkeypatch, tmp_path, default="P")
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
-        env="demo", cst="C", x_security_token="X", last_used_at=now, account_id="A"
+        OWNER, cst="C", x_security_token="X", last_used_at=now, account_id="A"
     )
     sm = _sm(_Client("A"))
     assert sm.tokens is not None
@@ -370,7 +372,7 @@ async def test_live_token_reconcile_with_pin_does_not_record_selection(monkeypat
     assert sm.client.puts == [{"accountId": "P"}]
     assert sm.account_id == "P"
     assert sm.selected_account_id is None
-    assert get_state_store().load_session("demo").get("selected_account_id") is None
+    assert get_state_store().load_session(OWNER).get("selected_account_id") is None
 
 
 # --- switching to the account that is already active is not an error ---
@@ -410,7 +412,7 @@ async def test_switch_to_already_active_account_is_success(env):
     assert result == {}
     assert sm.account_id == "A"
     assert sm.selected_account_id == "A"
-    rec = get_state_store().load_session("demo")
+    rec = get_state_store().load_session(OWNER)
     assert rec["account_id"] == "A"
     assert rec["selected_account_id"] == "A"
 
@@ -452,7 +454,7 @@ def _live_cached(account_id, selected=None):
 
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
-        env="demo", cst="C", x_security_token="X", last_used_at=now,
+        OWNER, cst="C", x_security_token="X", last_used_at=now,
         account_id=account_id, selected_account_id=selected,
     )
 
@@ -469,7 +471,7 @@ async def test_unpinned_live_session_returns_to_selection_after_pinned_run(monke
     await sm2.ensure_logged_in()  # live cached tokens: reconcile to the pin
     assert sm2.account_id == "P"
     assert sm2.selected_account_id == "B"
-    rec = get_state_store().load_session("demo")
+    rec = get_state_store().load_session(OWNER)
     assert (rec["account_id"], rec["selected_account_id"]) == ("P", "B")
     _env(monkeypatch, tmp_path)
     sm3 = _sm(_Client("P"))

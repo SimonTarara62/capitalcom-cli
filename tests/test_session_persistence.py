@@ -8,6 +8,8 @@ import pytest
 from capital_cli.core import session as session_mod
 from capital_cli.core.state import StateStore
 
+OWNER = session_mod.session_owner("demo", "id@example.com")
+
 
 def _store(tmp_path):
     return StateStore(path=tmp_path / "state.json")
@@ -16,22 +18,22 @@ def _store(tmp_path):
 def test_save_load_clear_roundtrip(tmp_path):
     store = _store(tmp_path)
     now = datetime.now(timezone.utc).isoformat()
-    store.save_session(env="demo", cst="CST1", x_security_token="XST1", last_used_at=now, account_id="ACC1")
-    got = store.load_session("demo")
+    store.save_session(OWNER, cst="CST1", x_security_token="XST1", last_used_at=now, account_id="ACC1")
+    got = store.load_session(OWNER)
     assert got is not None
     assert got["cst"] == "CST1"
     assert got["x_security_token"] == "XST1"
     assert got["account_id"] == "ACC1"
-    store.clear_session()
-    assert store.load_session("demo") is None
+    store.clear_session(OWNER)
+    assert store.load_session(OWNER) is None
 
 
 def test_load_is_env_scoped(tmp_path):
     store = _store(tmp_path)
     now = datetime.now(timezone.utc).isoformat()
-    store.save_session(env="demo", cst="C", x_security_token="X", last_used_at=now, account_id=None)
-    assert store.load_session("live") is None
-    assert store.load_session("demo") is not None
+    store.save_session(OWNER, cst="C", x_security_token="X", last_used_at=now, account_id=None)
+    assert store.load_session(session_mod.session_owner("live", "id@example.com")) is None
+    assert store.load_session(OWNER) is not None
 
 
 @pytest.mark.skipif(
@@ -40,7 +42,7 @@ def test_load_is_env_scoped(tmp_path):
 def test_file_is_chmod_600(tmp_path):
     store = _store(tmp_path)
     now = datetime.now(timezone.utc).isoformat()
-    store.save_session(env="demo", cst="C", x_security_token="X", last_used_at=now, account_id=None)
+    store.save_session(OWNER, cst="C", x_security_token="X", last_used_at=now, account_id=None)
     mode = (tmp_path / "state.json").stat().st_mode & 0o777
     assert mode == 0o600
 
@@ -66,7 +68,7 @@ def test_session_manager_restores_cached_tokens(tmp_path, monkeypatch):
     _reset_singletons()
     from capital_cli.core.state import get_state_store
     now = datetime.now(timezone.utc).isoformat()
-    get_state_store().save_session(env="demo", cst="CST1", x_security_token="XST1", last_used_at=now, account_id="ACC1")
+    get_state_store().save_session(OWNER, cst="CST1", x_security_token="XST1", last_used_at=now, account_id="ACC1")
     sm = session_mod.get_session_manager()
     assert sm.tokens is not None
     assert sm.tokens.cst == "CST1"
@@ -84,10 +86,10 @@ def test_expired_cached_session_is_ignored_and_cleared(tmp_path, monkeypatch):
     _reset_singletons()
     from capital_cli.core.state import get_state_store
     stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
-    get_state_store().save_session(env="demo", cst="OLD", x_security_token="OLD", last_used_at=stale, account_id="ACC1")
+    get_state_store().save_session(OWNER, cst="OLD", x_security_token="OLD", last_used_at=stale, account_id="ACC1")
     sm = session_mod.get_session_manager()
     assert sm.tokens is None
-    assert get_state_store().load_session("demo") is None
+    assert get_state_store().load_session(OWNER) is None
 
 
 async def test_ensure_logged_in_reconciles_account_on_restored_session(tmp_path, monkeypatch):
@@ -103,7 +105,7 @@ async def test_ensure_logged_in_reconciles_account_on_restored_session(tmp_path,
     from capital_cli.core.state import get_state_store
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
-        env="demo", cst="C", x_security_token="X", last_used_at=now, account_id="ACC_A"
+        OWNER, cst="C", x_security_token="X", last_used_at=now, account_id="ACC_A"
     )
     sm = session_mod.get_session_manager()
     assert sm.tokens is not None
@@ -136,8 +138,8 @@ def test_corrupt_last_used_at_does_not_brick_cli(tmp_path, monkeypatch):
     _reset_singletons()
     from capital_cli.core.state import get_state_store
     get_state_store().save_session(
-        env="demo", cst="C", x_security_token="X", last_used_at="not-a-date", account_id="ACC1"
+        OWNER, cst="C", x_security_token="X", last_used_at="not-a-date", account_id="ACC1"
     )
     sm = session_mod.get_session_manager()
     assert sm.tokens is None
-    assert get_state_store().load_session("demo") is None
+    assert get_state_store().load_session(OWNER) is None
