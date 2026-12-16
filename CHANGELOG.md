@@ -13,6 +13,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `SECURITY.md` shows how to check them. The maintainer's steps are in
   `RELEASING.md`. No change to the CLI or the SDK.
 
+### Fixed
+- **Windows: several `capctl` processes or threads can use the state file at
+  the same time.** Windows refuses for a moment to create, replace or open a
+  file that is in use or being deleted. Taking the lock or writing the file
+  could then fail with "Permission denied", and a refused read counted as an
+  empty file, so the daily order count read as 0 and a write could drop the
+  stored previews. The operation is now tried again for up to half a second.
+
 ## [0.8.1] - 2026-12-13
 
 Follows the Capital.com Open API documentation changes of November and

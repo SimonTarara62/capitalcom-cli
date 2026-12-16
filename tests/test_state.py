@@ -393,6 +393,72 @@ def test_lock_that_vanishes_after_a_permission_error_is_tried_again(state_file, 
     assert not _lock_path(state_file).exists()
 
 
+def _refuse_twice(monkeypatch, method, target):
+    """Make Path.<method> on ``target`` fail twice, as Windows does while the file is in use."""
+    from pathlib import Path
+
+    original = getattr(Path, method)
+    refusals = iter([PermissionError(13, "Access is denied")] * 2)
+
+    def flaky(self, *args, **kwargs):
+        if self == target:
+            for refusal in refusals:
+                raise refusal
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, flaky)
+    return refusals
+
+
+def test_write_is_tried_again_while_the_state_file_is_being_read(state_file, monkeypatch):
+    from capital_cli.core.state import StateStore
+
+    refusals = _refuse_twice(monkeypatch, "replace", state_file.with_name("state.json.tmp"))
+    StateStore().increment_order_count("2026-12-16")
+
+    assert next(refusals, None) is None
+    assert StateStore().get_order_count("2026-12-16") == 1
+
+
+def test_refused_read_is_not_taken_for_an_empty_state_file(state_file, monkeypatch):
+    # Read as empty, the daily order limit would start again at 0.
+    from capital_cli.core.state import StateStore
+
+    StateStore().increment_order_count("2026-12-16")
+    refusals = _refuse_twice(monkeypatch, "read_text", state_file)
+
+    assert StateStore().get_order_count("2026-12-16") == 1
+    assert next(refusals, None) is None
+
+
+def test_refused_read_during_an_update_keeps_the_other_records(state_file, monkeypatch):
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    StateStore().save_preview(preview)
+    _refuse_twice(monkeypatch, "read_text", state_file)
+    StateStore().increment_order_count("2026-12-16")
+
+    assert StateStore().load_preview(preview.preview_id) is not None
+
+
+def test_write_that_stays_refused_fails_promptly(state_file, monkeypatch):
+    import time
+    from pathlib import Path
+
+    from capital_cli.core.state import StateStore
+
+    def deny(self, target):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(Path, "replace", deny)
+    start = time.monotonic()
+    with pytest.raises(PermissionError):
+        StateStore().increment_order_count("2026-12-16")
+    assert time.monotonic() - start < 1.5
+    assert not _lock_path(state_file).exists()
+
+
 def _run_together(*workers) -> list[str]:
     """Run the workers at the same moment; return the tracebacks of those that failed."""
     import threading

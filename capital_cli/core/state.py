@@ -17,10 +17,10 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import TypeAdapter
 
@@ -30,11 +30,14 @@ from .models import PreviewResult
 _LOCK_STALE_S = 5.0
 _LOCK_TIMEOUT_S = 10.0
 _LOCK_POLL_S = 0.01
+# How long an operation refused with PermissionError is tried again (see _retry_refused).
+_REFUSED_RETRY_S = 0.5
 # A record that was claimed for execution is the only thing refusing a second
 # execution, and the preview TTL is per-process configuration, so such records
 # outlive any TTL and are pruned only after this long.
 _EXECUTED_RETENTION_S = 86400
 _DATETIME = TypeAdapter(datetime)
+_T = TypeVar("_T")
 
 
 def _default_state_path() -> Path:
@@ -87,7 +90,7 @@ class StateStore:
 
     def _read(self) -> dict[str, Any]:
         try:
-            return json.loads(self.path.read_text())
+            return json.loads(_retry_refused(self.path.read_text))
         except (OSError, json.JSONDecodeError):
             return {}
 
@@ -95,7 +98,7 @@ class StateStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(self.path.name + ".tmp")
         tmp.write_text(json.dumps(data, default=str))
-        tmp.replace(self.path)
+        _retry_refused(lambda: tmp.replace(self.path))
         with contextlib.suppress(OSError):
             self.path.chmod(0o600)
 
@@ -248,16 +251,34 @@ def _refusal_from_corrupt(
     )
 
 
+def _retry_refused(action: Callable[[], _T]) -> _T:
+    """Run ``action``, trying again for a moment while it raises PermissionError.
+
+    Windows refuses to create a file whose old copy is still being deleted, and
+    to replace or open a file that another process is using at that instant.
+    Such a refusal passes within milliseconds. A missing permission does not, so
+    the error is raised once ``_REFUSED_RETRY_S`` is over.
+    """
+    deadline = time.monotonic() + _REFUSED_RETRY_S
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(_LOCK_POLL_S)
+
+
 def _try_create(path: Path, content: str = "") -> bool:
     """Atomically create ``path`` holding ``content``; False if it already exists."""
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        fd = _retry_refused(lambda: os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     except FileExistsError:
         return False
     except PermissionError:
-        # Windows raises PermissionError for a file that is pending deletion;
+        # Still refused: a file that stays pending deletion counts as existing;
         # anything else (e.g. an unwritable directory) is a real error.
-        if path.exists():
+        if os.path.exists(path):
             return False
         raise
     try:
