@@ -1,4 +1,4 @@
-"""Every identifier a caller gives reaches only the item it names, or is refused unsent.
+"""Every identifier a caller gives is encoded in the path, or refused before anything is sent.
 
 Real services, client, session and risk engine. The requests go through httpx itself, so
 the paths checked here are the ones a server would receive.
@@ -6,13 +6,16 @@ the paths checked here are the ones a server would receive.
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import json
+import pkgutil
 from urllib.parse import quote
 
 import httpx
 import pytest
 
+from capital_cli import services
 from capital_cli.core import session as session_mod
 from capital_cli.core.errors import CapitalCLIError, ErrorCode
 from capital_cli.core.models import (
@@ -22,7 +25,7 @@ from capital_cli.core.models import (
     PreviewWorkingOrderRequest,
     WorkingOrderType,
 )
-from capital_cli.services import accounts, confirmations, markets, streaming, trading, watchlists
+from capital_cli.services import confirmations, markets, trading, watchlists
 from tests.test_session_account_reapply import _env
 
 M, T, W = markets.MarketService, trading.TradingService, watchlists.WatchlistService
@@ -139,7 +142,8 @@ each_call = pytest.mark.parametrize("call", CALLS, ids=lambda c: f"{c[0]}-{c[1]}
 def test_every_text_parameter_of_a_service_is_listed_here():
     """A new parameter belongs into CALLS, or into NOT_IN_A_PATH if it is in no path."""
     found = set()
-    for module in (accounts, confirmations, markets, streaming, trading, watchlists):
+    for info in pkgutil.iter_modules(services.__path__, f"{services.__name__}."):
+        module = importlib.import_module(info.name)
         members = [
             (name, f) for name, f in vars(module).items() if inspect.iscoroutinefunction(f)
         ] + [
@@ -229,7 +233,7 @@ def _orders_counted() -> int:
 @each_call
 @pytest.mark.parametrize(
     "value",
-    ["", " ", ".", "..", "../other/D1", "D1/../D2", "D1/D2", "..\\other\\D1", "D1\n"],
+    ["", " ", ".", "..", "../other/D1", "D1/../D2", "D1/D2", "..\\other\\D1", "D1%2FD2", "D1\n"],
 )
 async def test_a_value_that_is_no_identifier_is_refused_before_anything_is_sent(
     server, call, value
@@ -243,10 +247,8 @@ async def test_a_value_that_is_no_identifier_is_refused_before_anything_is_sent(
 
 
 @each_call
-@pytest.mark.parametrize(
-    "value", ["D1", "EUR.USD_W-1", "...", "D1?x=1", "D1#x", "D1%2Fx", "%2e%2e", "D 1", "D&1;x=2"]
-)
-async def test_an_identifier_reaches_only_the_item_it_names(server, call, value):
+@pytest.mark.parametrize("value", ["D1", "EUR.USD_W-1", "...", "D1?x=1", "D1#x", "D 1", "D&1;x=2"])
+async def test_special_characters_are_encoded_in_every_path(server, call, value):
     server.order_id = value
     make, requests = CALLS[call]
     await make(value)
@@ -276,10 +278,44 @@ async def test_a_reference_that_cannot_be_read_does_not_hide_the_order(server, r
     assert _orders_counted() == 1
 
 
-def test_the_command_ends_with_the_code_for_wrong_input(server, runner):
+COMMANDS = [
+    "market get {}",
+    "market prices {}",
+    "market sentiment {}",
+    "market nav-node {}",
+    "trade position {}",
+    "trade confirm {}",
+    "trade confirm {} --wait",
+    "trade preview-position {} BUY 1",
+    "trade preview-order {} BUY LIMIT 1 1",
+    "trade close {} --yes",
+    "trade cancel {} --yes",
+    "trade amend-position {} --stop-level 1 --yes",
+    "trade amend-order {} --level 1 --yes",
+    "watchlist get {}",
+    "watchlist add {} GOLD --yes",
+    "watchlist remove {} GOLD --yes",
+    "watchlist remove 12 {} --yes",
+    "watchlist delete {} --yes",
+]
+
+
+@pytest.mark.parametrize(
+    "command, value",
+    [(command, "A/B") for command in COMMANDS]
+    # The command itself refuses an empty list of market IDs, with another message.
+    + [(command, "") for command in COMMANDS if command != "market sentiment {}"],
+)
+def test_a_command_refuses_the_value_before_anything_is_sent(
+    server, runner, tmp_path, command, value
+):
     from capital_cli.cli.app import app
 
-    result = runner.invoke(app, ["--json", "watchlist", "delete", "A/B", "--yes"])
+    arguments = [value if part == "{}" else part for part in command.split()]
+    result = runner.invoke(app, ["--json", *arguments])
     assert result.exit_code == 2
-    assert json.loads(result.stderr)["error"]["code"] == ErrorCode.INVALID_REQUEST
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == ErrorCode.INVALID_REQUEST
+    assert "must not" in error["message"]
     assert server.arrived == []
+    assert not (tmp_path / "state.json").exists()

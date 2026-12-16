@@ -126,9 +126,10 @@ environment.
 
 ### Exit 2: "deal_id must not be empty" / "epic must not contain a slash or backslash"
 Error code `INVALID_REQUEST`. The EPIC or ID cannot be used in a request, and nothing was
-sent for it. The message names the argument. Copy the value exactly as `market search`,
-`trade positions`, `trade orders` or `watchlist list` shows it, and check that a variable
-in a script is not empty.
+sent for it. The message names the argument. Take the value from the `--json` output of
+`market search`, `market nav-root`, `trade positions`, `trade orders` or `watchlist list`
+(a table can cut long values), or the deal reference from the result of the trade command.
+In a script, check that the variable is not empty.
 
 ### Exit 2: "Preview ... is a working-order preview. Execute it as a working order."
 Error code `INVALID_REQUEST`. The preview was made with `trade preview-order`;

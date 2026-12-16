@@ -14,6 +14,7 @@ from capital_cli.core.models import (
     PreviewWorkingOrderRequest,
     WorkingOrderType,
 )
+from capital_cli.core.paths import check_identifier
 from capital_cli.core.session import get_session_manager
 from capital_cli.services.confirmations import get_confirmation as _get_confirmation
 from capital_cli.services.confirmations import (
@@ -158,6 +159,7 @@ def confirm(
     out = ctx.obj.out
 
     async def _do() -> dict[str, Any]:
+        check_identifier("deal_reference", deal_reference)
         sm = get_session_manager()
         await sm.ensure_logged_in()
         if wait:
