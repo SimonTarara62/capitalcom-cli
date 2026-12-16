@@ -41,7 +41,8 @@ class _Hold:
         self.handled = asyncio.Event()
         self.answer = asyncio.Event()
         self.answer.set()  # clear it to hold the answer back as well
-        self.outcome: Exception | _Http | None = None  # replaces the broker's answer
+        self.outcome: Exception | _Http | None = None  # the request is handled, its answer is lost
+        self.refusal: _Http | None = None  # the request is not handled
 
 
 class _Broker:
@@ -69,13 +70,16 @@ class _Broker:
             await hold.release.wait()
         else:
             await asyncio.sleep(0)
+        if hold is not None and hold.refusal is not None:
+            return hold.refusal
         response = self._handle(call, json, (headers or {}).get("CST") if known else None)
         if hold is not None:
             hold.handled.set()
             await hold.answer.wait()
             if isinstance(hold.outcome, Exception):
                 raise hold.outcome
-        return (hold and hold.outcome) or response
+            return hold.outcome or response
+        return response
 
     def _handle(self, call: tuple[str, str], json: Any, cst: str | None) -> _Http:
         method, url = call
@@ -130,6 +134,12 @@ class _Setup:
 
     def execute(self, preview_id: str, *, wait: bool = False):
         return self.trading.execute_position(preview_id, confirm=True, wait=wait)
+
+    def new_process(self) -> None:
+        """Go on as the next ``capctl`` command would: only the state file is left."""
+        session_mod.reset_session_manager()
+        self.client.session_tokens = None
+        self.manager = session_mod.get_session_manager()
 
     def broker_account(self) -> str:
         """The account the current session is on at the broker."""
@@ -520,9 +530,8 @@ async def test_order_after_a_switch_with_an_unknown_outcome(on_b, outcome, new_p
         assert isinstance((await _finish(switch))[0], Exception)
 
     if new_process:
-        session_mod.reset_session_manager()
-        on_b.client.session_tokens = None
-        on_b.manager = session_mod.get_session_manager()
+        on_b.new_process()  # for example `capctl session status`, which does not log in
+        on_b.new_process()
         assert on_b.manager.selected_account_id == "B"  # the selection is not lost
     _assert_next_order_is_on_b(on_b, await on_b.execute(on_b.preview()))
     switch.cancel()
@@ -530,25 +539,60 @@ async def test_order_after_a_switch_with_an_unknown_outcome(on_b, outcome, new_p
 
 async def test_refused_switch_keeps_the_session(on_b):
     switching = on_b.broker.hold(SWITCH)
-    switching.outcome = _Http(400, {"errorCode": "error.invalid.accountId"})
+    switching.refusal = _Http(400, {"errorCode": "error.invalid.accountId"})
     switching.release.set()
-    on_b.broker._handle, handle = (lambda call, *a: _Http(200, {})), on_b.broker._handle
     assert isinstance((await _finish(on_b.manager.switch_account("X")))[0], CapitalCLIError)
-    on_b.broker._handle = handle
 
-    session_mod.reset_session_manager()
-    on_b.manager = session_mod.get_session_manager()
+    on_b.new_process()
     _assert_next_order_is_on_b(on_b, await on_b.execute(on_b.preview()))
     assert LOGIN not in on_b.broker.calls
 
 
-async def test_login_that_fails_at_the_account_selection(on_b):
+async def test_refused_switch_is_reported_when_the_state_file_fails(on_b, monkeypatch):
+    switching = on_b.broker.hold(SWITCH)
+    switching.refusal = _Http(400, {"errorCode": "error.invalid.accountId"})
+    switch = asyncio.create_task(on_b.manager.switch_account("X"))
+    await switching.arrived.wait()
+
+    def locked(**_: Any) -> None:
+        raise CapitalCLIError(ErrorCode.INTERNAL_ERROR, "State file is locked")
+
+    monkeypatch.setattr(on_b.manager._state, "save_session", locked)
+    switching.release.set()
+    result = (await _finish(switch))[0]
+
+    assert "error.invalid.accountId" in str(result)
+    assert on_b.manager.account_id == on_b.broker_account() == "B"
+
+
+@pytest.mark.parametrize("status", [400, 403, 429])
+@pytest.mark.parametrize("new_process", [False, True], ids=["same_process", "new_process"])
+async def test_login_that_is_refused_at_the_account_selection(on_b, status, new_process):
+    # The new session exists and stays on A, the broker's default.
     selecting = on_b.broker.hold(SWITCH)
-    selecting.outcome = _Http(400, {"errorCode": "error.invalid.accountId"})
+    selecting.refusal = _Http(status, {"errorCode": "error.refused"})
     selecting.release.set()
     assert isinstance((await _finish(on_b.manager.login(force=True)))[0], CapitalCLIError)
     assert not on_b.manager.get_status().logged_in
 
+    if new_process:
+        on_b.new_process()
+    _assert_next_order_is_on_b(on_b, await on_b.execute(on_b.preview()))
+
+
+@pytest.mark.parametrize("new_process", [False, True], ids=["same_process", "new_process"])
+async def test_session_that_the_broker_reports_on_another_account_is_dropped(on_b, new_process):
+    on_b.broker.sessions.clear()
+    reading_back = on_b.broker.hold(("GET", "/session"))
+    order = asyncio.create_task(on_b.client.post("/positions", json={"epic": "GOLD"}))
+    await reading_back.arrived.wait()
+    on_b.broker.sessions[on_b.client.session_tokens.cst] = "A"  # the switch did not take
+    reading_back.release.set()
+    assert isinstance((await _finish(order))[0], CapitalCLIError)
+    assert on_b.broker.done == []
+
+    if new_process:
+        on_b.new_process()
     _assert_next_order_is_on_b(on_b, await on_b.execute(on_b.preview()))
 
 
@@ -619,14 +663,23 @@ async def test_logout_before_the_order_keeps_the_previews_account(on_b):
     assert ORDER not in on_b.broker.calls
 
 
-async def test_logout_before_the_check_keeps_the_previews_account(on_b):
+@pytest.mark.parametrize("kind", ["position", "working_order"])
+async def test_logout_before_the_check_keeps_the_previews_account(on_b, kind):
     # A listener logs out while the execute is still selecting B, so no account is active at
     # the check; the next request logs in again, on the default account.
     await on_b.manager._switch("A", remember=False)
     on_b.manager.add_account_switch_listener(on_b.manager.logout)
 
-    _assert_refused((await _finish(on_b.execute(on_b.preview())))[0])
-    assert ORDER not in on_b.broker.calls
+    if kind == "position":
+        execute = on_b.execute(on_b.preview())
+    else:
+        preview_id = on_b.preview(type="LIMIT", level=1.0)
+        execute = on_b.trading.execute_working_order(preview_id, confirm=True, wait=False)
+    result = (await _finish(execute))[0]
+
+    assert isinstance(result, CapitalCLIError), result
+    assert result.code == ErrorCode.PREVIEW_ACCOUNT_MISMATCH
+    assert on_b.broker.done == []
 
 
 # --- re-logins, failures and event loops ---
@@ -755,4 +808,31 @@ def test_loop_that_ended_with_an_order_on_its_way_does_not_block_the_next(setup)
     finally:
         order.cancel()
         first.run_until_complete(asyncio.gather(order, return_exceptions=True))
+        first.close()
+
+
+@pytest.mark.parametrize("what", ["login", "switch"])
+def test_loop_that_ended_in_the_middle_of_a_login_or_switch(setup, what):
+    async def stop_halfway() -> asyncio.Task:
+        await setup.manager.login()
+        await setup.manager.switch_account("B")
+        switching = setup.broker.hold(SWITCH)
+        if what == "login":
+            task = asyncio.create_task(setup.manager.login(force=True))
+            await switching.arrived.wait()
+        else:
+            switching.answer.clear()
+            switching.release.set()
+            task = asyncio.create_task(setup.manager.switch_account("A"))
+            await switching.handled.wait()
+        return task
+
+    first = asyncio.new_event_loop()
+    task = first.run_until_complete(stop_halfway())
+    try:
+        result = asyncio.run(asyncio.wait_for(setup.execute(setup.preview()), timeout=5))
+        _assert_next_order_is_on_b(setup, result)
+    finally:
+        task.cancel()
+        first.run_until_complete(asyncio.gather(task, return_exceptions=True))
         first.close()

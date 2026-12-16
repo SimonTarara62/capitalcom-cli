@@ -122,8 +122,9 @@ and counts as done.
   instead of logging in once each.
 - **A switch without a clear answer.** When a switch fails with a timeout, a
   dropped connection or a server error, or is cancelled, the broker may have
-  switched. The session is then not used any more: the next call logs in again
-  and selects the pinned or remembered account.
+  switched. The session is then not used any more: the next service call logs in
+  again and selects the pinned or remembered account. To repeat the switch, call
+  `app.session.ensure_logged_in()` first.
 - **Login failures** keep the broker's code: the message ends with it, and
   `exc.details["broker_error_code"]` holds it (`error.invalid.api.key`: the key
   does not exist or is paused, and a rejected key is not checked again for up to
@@ -401,6 +402,8 @@ raw API responses.
   `CapitalComApp(config=...)` makes that config the global the services and risk
   engine read, and rebuilds the dependent singletons against it. It is not
   scoped to that one instance.
+- **One running event loop at a time.** Calling `asyncio.run()` several times in a
+  row is fine; using the app from several threads with a loop each is not.
 - `__aexit__` closes the shared HTTP client but deliberately does **not** log
   out, so the cached session can be reused across back-to-back runs.
 

@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -59,16 +60,25 @@ class SessionManager:
         # re-applied after every re-login until logout().
         self.selected_account_id: str | None = None
         self._login_locks = PerLoop(asyncio.Lock)
+        self._in_progress = False
         # Called after the broker switched the active account (see _switch).
         self._account_switch_listeners: list[Callable[[], Awaitable[None]]] = []
         self._state = get_state_store()
         if self.config.cap_persist_session:
             self._restore_session()
 
-    @property
-    def _login_lock(self) -> asyncio.Lock:
-        """Held while a login or an account switch is in flight."""
-        return self._login_locks.get()
+    @asynccontextmanager
+    async def _exclusive(self) -> AsyncIterator[None]:
+        """One login or account switch at a time. Suspends only to wait for another one."""
+        async with self._login_locks.get():
+            if self._in_progress:
+                # Another event loop was stopped in the middle of one.
+                self._forget_tokens()
+            self._in_progress = True
+            try:
+                yield
+            finally:
+                self._in_progress = False
 
     def _active_account(self) -> str | None:
         return self.account_id
@@ -89,7 +99,8 @@ class SessionManager:
                 # Adopt even when the tokens are stale: the next login re-applies it.
                 self.selected_account_id = selected
             if tokens.is_expired():
-                self._state.clear_session()
+                if not self.selected_account_id:
+                    self._state.clear_session()
                 return
             self.tokens = tokens
             self.client.session_tokens = tokens
@@ -130,7 +141,7 @@ class SessionManager:
         request, so nothing goes out on a session that is not on its account yet.
         It must not suspend between the moment the lock is free and its return.
         """
-        async with self._login_lock:
+        async with self._exclusive():
             pass
 
     async def _force_relogin(
@@ -206,7 +217,7 @@ class SessionManager:
         With ``account`` the new session ends on it. If another account is active by now
         (a switch or a logout meanwhile), nothing is done; the caller has to check.
         """
-        async with self._login_lock:
+        async with self._exclusive():
             if (
                 self.tokens is not None
                 and failed_tokens is not _NO_REQUEST
@@ -230,7 +241,7 @@ class SessionManager:
         Returns:
             Login response data
         """
-        async with self._login_lock:
+        async with self._exclusive():
             # Check if already logged in
             if not force and self.tokens and not self.tokens.is_expired():
                 logger.debug("Session still valid, skipping login")
@@ -244,7 +255,7 @@ class SessionManager:
     async def _login_locked(
         self, *, account_id: str | None = None, keep_account_id: str | None = None
     ) -> tuple[dict[str, Any], bool]:
-        """POST /session and select the account; the caller holds ``_login_lock``.
+        """POST /session and select the account; the caller is in ``_exclusive()``.
 
         ``account_id`` is an explicit choice and is remembered; ``keep_account_id``
         only says where the new session has to end. Returns the login response and
@@ -301,7 +312,9 @@ class SessionManager:
             )
             switched = False
             if target_account and target_account != current:
-                _, switched = await self._switch_locked(target_account, remember=bool(account_id))
+                _, switched = await self._switch_locked(
+                    target_account, remember=bool(account_id), new_session=True
+                )
             else:
                 self.account_id = current
                 if account_id:
@@ -339,16 +352,16 @@ class SessionManager:
 
     async def _switch(self, account_id: str, *, remember: bool) -> dict[str, Any]:
         """Switch once no login or other switch is in flight, then tell the listeners."""
-        async with self._login_lock:
+        async with self._exclusive():
             result, switched = await self._switch_locked(account_id, remember=remember)
         if switched:
             await self._notify_switched()
         return result
 
     async def _switch_locked(
-        self, account_id: str, *, remember: bool
+        self, account_id: str, *, remember: bool, new_session: bool = False
     ) -> tuple[dict[str, Any], bool]:
-        """PUT /session to ``account_id``; the caller holds ``_login_lock``.
+        """PUT /session to ``account_id``; the caller is in ``_exclusive()``.
 
         The account is recorded as the selection only if ``remember``. Returns the
         broker's answer and whether the account changed. The client sends this once
@@ -356,6 +369,8 @@ class SessionManager:
 
         If it fails without a clear refusal (timeout, dropped connection, 5xx,
         cancellation), the broker may have switched, so the session is not used again.
+        A ``new_session`` is not on ``self.account_id`` yet: after a refusal the login
+        fails, and the state file must not offer that session as usable either.
         """
         if not self.tokens:
             raise SessionError("Not logged in", code="SESSION_NOT_INITIALIZED")
@@ -376,10 +391,13 @@ class SessionManager:
             switched = False
             # The broker refuses a switch to the account that is already active.
             if not isinstance(e, UpstreamError) or "error.not-different.accountId" not in e.message:
-                if _switch_refused(e):
-                    self._persist_session()
-                else:
+                if not _switch_refused(e):
                     self._forget_tokens()
+                elif not new_session:
+                    try:
+                        self._persist_session()
+                    except Exception as error:  # noqa: BLE001 - the refusal matters more
+                        logger.warning(f"The session could not be saved: {error}")
                 raise
             logger.debug(f"Account {account_id} is already active")
             result = {}
@@ -485,7 +503,7 @@ class SessionManager:
         if self._account_to_reapply() is None:
             return
         switched = False
-        async with self._login_lock:
+        async with self._exclusive():
             # Read again: a switch or a login may have finished while this waited.
             target_account = self._account_to_reapply()
             if target_account is not None:
