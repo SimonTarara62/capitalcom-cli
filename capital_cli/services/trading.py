@@ -28,6 +28,7 @@ has, not just CLI users.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -42,7 +43,12 @@ from capital_cli.core.models import (
     PreviewResult,
     PreviewWorkingOrderRequest,
 )
-from capital_cli.core.risk import RiskEngine, get_risk_engine, order_definitely_not_accepted
+from capital_cli.core.risk import (
+    RiskEngine,
+    get_risk_engine,
+    order_day,
+    order_definitely_not_accepted,
+)
 from capital_cli.core.session import get_session_manager
 from capital_cli.services.confirmations import (
     build_broker_request,
@@ -174,35 +180,37 @@ def _require_preview_kind(risk: RiskEngine, preview_id: str, *, working_order: b
 async def _submit_claimed_order(
     risk: RiskEngine, preview_id: str, path: str, body: dict[str, Any], account: str | None
 ) -> dict[str, Any]:
-    """Claim the preview and count the order, POST it, then record its deal reference.
+    """Claim the preview and count the order, then POST it.
 
     Between a successful claim and the POST outcome nothing releases the claim
     except a failure that certainly did not reach the broker. ``BaseException``
     is caught so a cancelled task keeps the claim; the error always propagates.
     """
     client = get_client()
-    risk.claim_preview(preview_id)
+    day = order_day()
+    risk.claim_preview(preview_id, count_on=day)
     try:
         response = await client.post(path, json=body, rate_limit_type="trading", account=account)
     except BaseException as exc:
         if order_definitely_not_accepted(exc):
-            risk.release_preview_claim(preview_id)
+            risk.release_preview_claim(preview_id, counted_on=day)
         raise
-    data = _read_answer(response)
-    risk.record_preview_execution(preview_id, data.get("dealReference"))
-    return data
+    return _read_answer(response)
 
 
 def _read_answer(response: httpx.Response) -> dict[str, Any]:
-    """The broker's answer to a request it took, also when that answer is unreadable."""
+    """The broker's answer to a request it took, also when it does not say which deal it is."""
     try:
         data = response.json()
     except ValueError:
         data = None
-    if isinstance(data, dict):
+    if not isinstance(data, dict):
+        data, reason = {}, "The broker's answer could not be read."
+    elif data.get("dealReference"):
         return data
-    reason = "The broker's answer could not be read."
-    return {"confirmation": unconfirmed(reason, UpstreamError(reason))}
+    else:
+        reason = "The broker's answer has no deal reference."
+    return {**data, "confirmation": unconfirmed(reason, UpstreamError(reason))}
 
 
 async def _complete(
@@ -212,11 +220,14 @@ async def _complete(
     account: str | None,
     wait: bool,
     timeout_s: float,
+    preview_id: str | None = None,
     **audit: Any,
 ) -> dict[str, Any]:
-    """Add the confirmation and the account to a request the broker took, and audit it."""
+    """Record a request the broker took, and add its confirmation and account to the answer."""
     reference = data.get("dealReference")
     try:
+        if preview_id is not None:
+            get_risk_engine().record_preview_execution(preview_id, reference)
         if wait and reference:
             try:
                 confirmation = await wait_for_confirmation(reference, timeout_s=timeout_s)
@@ -224,8 +235,11 @@ async def _complete(
                 logger.warning(f"The confirmation of {reference} could not be read: {exc}")
                 confirmation = unconfirmed("The confirmation could not be read.", exc)
             data["confirmation"] = confirmation
+        # A cancellation from the meantime is raised here, where it is reported. Without
+        # this it would silently replace the result when the task ends.
+        await asyncio.sleep(0)
     except BaseException:
-        logger.warning(
+        logger.error(
             f"Interrupted, but the request was sent (deal reference {reference}). "
             "Check open positions and orders before repeating it."
         )
@@ -237,6 +251,7 @@ async def _complete(
             account=account,
             deal_reference=reference,
             status=mutation_status(data),
+            preview_id=preview_id,
             **audit,
         )
     data["active_account_id"] = account

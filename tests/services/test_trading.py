@@ -120,12 +120,12 @@ class _FakeRisk:
     def get_preview(self, preview_id: str) -> _FakePreview:
         return _FakePreview(self._normalized)
 
-    def claim_preview(self, preview_id: str) -> _FakePreview:
+    def claim_preview(self, preview_id: str, *, count_on: str) -> _FakePreview:
         self.claimed.append(preview_id)
         self.events.append("claim")
         return _FakePreview(self._normalized)
 
-    def release_preview_claim(self, preview_id: str) -> None:
+    def release_preview_claim(self, preview_id: str, *, counted_on: str) -> None:
         self.released.append(preview_id)
         self.events.append("release")
 
@@ -227,7 +227,6 @@ async def test_execute_position_blocked_without_confirm(wired):
     assert risk.guard_calls == [{"confirm": False, "preview_id": "PV1"}]
     assert client.calls == []
     assert risk.claimed == []
-    assert risk.claimed == []
     assert audited == []
 
 
@@ -242,7 +241,6 @@ async def test_execute_position_blocked_at_open_limit(wired):
     # Open positions were fetched and the limit was checked; no POST/claim/audit.
     assert client.calls == [("GET", "/positions", {})]
     assert risk.limit_calls == [1]
-    assert risk.claimed == []
     assert risk.claimed == []
     assert audited == []
 
@@ -332,7 +330,6 @@ async def test_execute_working_order_blocked_without_confirm(wired):
     with pytest.raises(ConfirmRequiredError):
         await TradingService().execute_working_order("PV2", confirm=False)
     assert client.calls == []
-    assert risk.claimed == []
     assert risk.claimed == []
     assert audited == []
 

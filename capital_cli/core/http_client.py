@@ -27,12 +27,15 @@ logger = logging.getLogger(__name__)
 TOO_MANY_REQUESTS = "error.too-many.requests"
 INVALID_API_KEY = "error.invalid.api.key"
 
+# Ends the message of a broker rate limit.
+WAIT_BEFORE_REPEATING = "Wait before sending the request again."
+
 # Said about a request that changes something when its answer is missing or a 5xx.
 _MAY_BE_PROCESSED = (
     "The broker may have processed this request: check the current state before repeating it."
 )
 # Failures before anything was sent.
-_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError)
 
 
 def _broker_error_code(response: httpx.Response) -> str | None:
@@ -280,7 +283,7 @@ class CapitalClient:
                     )
             except asyncio.CancelledError:
                 if changes:
-                    logger.warning(f"{method.upper()} {path} was interrupted. {_MAY_BE_PROCESSED}")
+                    logger.error(f"{method.upper()} {path} was interrupted. {_MAY_BE_PROCESSED}")
                 raise
             except httpx.RequestError as e:
                 if not changes and not isinstance(e, httpx.TimeoutException | httpx.ConnectError):
@@ -366,7 +369,7 @@ class CapitalClient:
                     broker_code = _broker_error_code(response) or TOO_MANY_REQUESTS
                     raise RateLimitedError(
                         f"HTTP {response.status_code}: {broker_code}. The broker's rate "
-                        "limit was reached. Wait before sending the request again.",
+                        f"limit was reached. {WAIT_BEFORE_REPEATING}",
                         status_code=response.status_code,
                         response_body=error_body,
                         broker_error_code=broker_code,

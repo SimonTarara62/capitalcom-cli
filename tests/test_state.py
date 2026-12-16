@@ -72,6 +72,19 @@ def test_order_counter_accumulates_and_resets_by_date(state_file):
     assert StateStore().get_order_count("2026-06-13") == 1
 
 
+def test_damaged_negative_count_still_counts_up(state_file):
+    from capital_cli.core.state import StateStore
+
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text('{"order_counter": {"date": "2026-06-12", "count": -2}}')
+    for _ in range(3):
+        StateStore().increment_order_count("2026-06-12")
+    assert StateStore().get_order_count("2026-06-12") == 1
+    StateStore().increment_order_count("2026-06-12", by=-1)
+    StateStore().increment_order_count("2026-06-12", by=-1)
+    assert StateStore().get_order_count("2026-06-12") == 0
+
+
 def test_risk_engine_reads_preview_saved_by_another_engine(state_file):
     from capital_cli.core.risk import RiskEngine
 
@@ -95,9 +108,10 @@ def test_risk_engine_rejects_expired_persisted_preview(state_file):
 
 
 def test_risk_engine_daily_counter_uses_store(state_file):
-    from capital_cli.core.risk import RiskEngine
+    from capital_cli.core.risk import RiskEngine, order_day
+    from capital_cli.core.state import StateStore
 
-    RiskEngine().increment_order_count()
+    StateStore().increment_order_count(order_day())
     check = RiskEngine()._check_daily_limit()
     assert check.passed is True
     assert "1/" in check.message

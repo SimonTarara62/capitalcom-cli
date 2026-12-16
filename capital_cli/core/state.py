@@ -239,10 +239,10 @@ class StateStore:
 
 
 def _add_orders(data: dict[str, Any], date: str, by: int) -> None:
-    """Add ``by`` orders to the day's counter; nothing is taken off another day's."""
+    """Add ``by`` orders to the day's counter; an order is never taken off another day's."""
     counter = data.get("order_counter", {})
     count = counter.get("count", 0) if counter.get("date") == date else 0
-    if count + by >= 0:
+    if by > 0 or count > 0:
         data["order_counter"] = {"date": date, "count": count + by}
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from capital_cli.core.errors import CapitalCLIError, ErrorCode
-from capital_cli.core.http_client import get_client
+from capital_cli.core.http_client import WAIT_BEFORE_REPEATING, get_client
 from capital_cli.core.utils import poll_until
 
 
@@ -57,6 +57,8 @@ def unconfirmed(reason: str, error: Exception) -> dict[str, Any]:
     to do the same: check before repeating the request. ``error`` tells the two apart.
     """
     message = error.message if isinstance(error, CapitalCLIError) else str(error)
+    # Meant for the confirmation, but next to an order it reads like "send the order again".
+    message = message.removesuffix(WAIT_BEFORE_REPEATING).rstrip()
     return {
         "status": "TIMEOUT",
         "message": f"{reason} The request was sent: check open positions and orders before "

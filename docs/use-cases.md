@@ -148,14 +148,18 @@ fi
 Exit codes are designed for this — branch on the failure *class*:
 
 ```bash
-capctl --json trade execute-position "$PREVIEW_ID" --yes
+RESULT=$(capctl --json trade execute-position "$PREVIEW_ID" --yes)
 case $? in
-  0) echo "filled" ;;
+  0) echo "$RESULT" | jq -r .confirmation.status ;;  # ACCEPTED, REJECTED or TIMEOUT (unknown)
   4) echo "blocked by safety policy — not an error, the guardrails worked" ;;
   5) echo "auth problem — check credentials" ;;
-  7) echo "broker/upstream error — maybe retry later" ;;
+  7) echo "broker error — check positions and orders before you send it again" ;;
 esac
 ```
+
+Exit code 0 means that the order was sent, not that it was filled: the confirmation says
+what became of it. With `TIMEOUT` the outcome is unknown, see
+[Safe retries](scripting.md#safe-retries--ambiguous-confirmations).
 
 (Full table in the [README](../README.md#exit-codes).)
 

@@ -11,7 +11,7 @@ import asyncio
 import functools
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -19,6 +19,7 @@ import pytest
 
 from capital_cli.core.config import PreviewReuse
 from capital_cli.core.errors import CapitalCLIError, ErrorCode, PreviewError, UpstreamError
+from capital_cli.core.models import PreviewResult
 from tests.services.test_order_account import (
     AMEND,
     AMEND_ORDER,
@@ -115,8 +116,10 @@ def _assert_unconfirmed(result: Any, code: str) -> None:
         (_Http(429, {"errorCode": "error.too-many.requests"}), ErrorCode.RATE_LIMITED),
         (_Http(500, {"errorCode": "error.internal"}), ErrorCode.UPSTREAM_ERROR),
         (_Unreadable(200), ErrorCode.INTERNAL_ERROR),
+        (_Http(200, ["x"]), ErrorCode.INTERNAL_ERROR),
+        (httpx.DecodingError("incorrect header check"), ErrorCode.INTERNAL_ERROR),
     ],
-    ids=["rate_limit", "server_error", "unreadable"],
+    ids=["rate_limit", "server_error", "unreadable", "list", "encoding"],
 )
 @every_change
 async def test_error_in_the_confirmation_does_not_hide_the_request(on_b, change, outcome, code):
@@ -140,9 +143,16 @@ async def test_session_lost_after_the_request_does_not_hide_it(on_b, change):
     login.release.set()
     result = (await _finish(_send(on_b, change)))[0]
 
-    _assert_unconfirmed(result, result["confirmation"]["error"]["code"])
+    _assert_unconfirmed(result, ErrorCode.RATE_LIMITED)
     assert result["dealReference"] == "ref"
     assert on_b.broker.done == [(*change, "B")]
+
+
+async def test_rate_limited_confirmation_does_not_ask_to_send_the_request_again(on_b):
+    _answer(on_b, CONFIRM, _Http(429, {"errorCode": "error.too-many.requests"}))
+    confirmation = (await _send(on_b, ORDER))["confirmation"]
+    assert "rate limit" in confirmation["error"]["message"]
+    assert "again" not in confirmation["error"]["message"]
 
 
 async def test_reading_a_confirmation_alone_still_reports_its_error(on_b):
@@ -175,6 +185,23 @@ async def test_unreadable_answer_does_not_hide_the_request(on_b, change, answer,
         assert refused.value.code == ErrorCode.PREVIEW_ALREADY_USED
 
 
+@pytest.mark.parametrize("wait", [True, False])
+@pytest.mark.parametrize(
+    "answer",
+    [{}, {"dealReference": None}, {"dealReference": ""}, {"errorCode": "error.unknown"}],
+    ids=["empty", "null", "blank", "error_code"],
+)
+@every_change
+async def test_answer_without_a_deal_reference_is_unconfirmed(on_b, change, answer, wait):
+    _answer(on_b, change, _Http(200, answer))
+    result = (await _finish(_send(on_b, change, wait=wait)))[0]
+
+    _assert_unconfirmed(result, ErrorCode.UPSTREAM_ERROR)
+    assert {key: result[key] for key in answer} == answer
+    assert on_b.broker.done == [(*change, "B")]
+    assert [line["status"] for line in _audit(on_b)] == ["TIMEOUT"]
+
+
 # ----- the state file and the daily order count -----
 
 
@@ -196,6 +223,48 @@ async def test_state_file_failing_after_the_request_does_not_hide_it(on_b, chang
     assert result["dealReference"] == "ref"
     assert result["confirmation"]["status"] == "ACCEPTED"
     assert _count(on_b) == (change in EXECUTES)
+
+
+@pytest.mark.parametrize("damaged", [b"[]", b'{"previews": null}', b"\xff"])
+@every_execute
+async def test_state_file_damaged_after_the_order_does_not_hide_it(on_b, change, damaged):
+    hold = on_b.broker.hold(change)
+    task = asyncio.create_task(_send(on_b, change))
+    await hold.arrived.wait()
+    on_b.risk.state.path.write_bytes(damaged)
+    hold.release.set()
+    result = (await _finish(task))[0]
+
+    assert isinstance(result, dict), result
+    assert result["dealReference"] == "ref"
+    assert [line["deal_reference"] for line in _audit(on_b)] == ["ref"]
+
+
+@every_execute
+async def test_refusal_is_reported_when_the_claim_cannot_be_undone(on_b, change):
+    hold = on_b.broker.hold(change)
+    hold.outcome = _Http(400, {"errorCode": "error.invalid.stoploss"})
+    task = asyncio.create_task(_send(on_b, change))
+    await hold.arrived.wait()
+    on_b.risk.state.path.write_bytes(b"[]")
+    hold.release.set()
+    with pytest.raises(UpstreamError, match="invalid.stoploss"):
+        await task
+
+
+@every_execute
+async def test_claim_and_count_are_one_write(on_b, change, monkeypatch):
+    preview_id, seen = _preview(on_b, change), []
+    write = on_b.risk.state._write
+
+    def record(data: Any) -> None:
+        claimed = data["previews"][preview_id]["executed_at"] is not None
+        seen.append((claimed, data.get("order_counter", {}).get("count", 0)))
+        write(data)
+
+    monkeypatch.setattr(on_b.risk.state, "_write", record)
+    await _send(on_b, change, preview_id=preview_id)
+    assert (True, 1) in seen and (True, 0) not in seen and (False, 1) not in seen
 
 
 @pytest.mark.parametrize("reuse", ["block", "allow"])
@@ -242,19 +311,9 @@ async def test_only_a_refused_order_is_not_counted(
     assert _count(on_b) == 1 + counted
 
 
-async def test_refused_order_is_taken_off_the_day_it_was_counted_on(on_b, monkeypatch):
-    from capital_cli.core import risk
-
-    class _Clock(datetime):
-        today = datetime.now(timezone.utc)
-
-        @classmethod
-        def now(cls, tz: Any = None) -> datetime:
-            return cls.today
-
+async def test_refused_order_is_taken_off_the_day_it_was_counted_on(on_b):
     preview_id = on_b.preview()
-    monkeypatch.setattr(risk, "datetime", _Clock)
-    day = _Clock.today.date().isoformat()
+    day = datetime.now(timezone.utc).date().isoformat()
     hold = on_b.broker.hold(ORDER)
     hold.outcome = _Http(400, {"errorCode": "error.invalid.stoploss"})
     task = asyncio.create_task(_send(on_b, ORDER, preview_id=preview_id))
@@ -268,6 +327,33 @@ async def test_refused_order_is_taken_off_the_day_it_was_counted_on(on_b, monkey
     assert on_b.risk.state.get_order_count("2100-01-01") == 1
 
 
+async def test_refused_order_does_not_uncount_another_one_of_the_same_preview(on_b, monkeypatch):
+    """Only with previews that may be reused: one refused, one accepted the next day."""
+    from capital_cli.core import risk
+
+    class _Clock(datetime):
+        current = datetime.now(timezone.utc)
+
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return cls.current
+
+    _allow_or_block(on_b, monkeypatch, "allow")
+    preview_id = on_b.preview()
+    monkeypatch.setattr(risk, "datetime", _Clock)
+    hold = on_b.broker.hold(ORDER)
+    hold.outcome = _Http(400, {"errorCode": "error.invalid.stoploss"})
+    refused = asyncio.create_task(_send(on_b, ORDER, preview_id=preview_id))
+    await hold.arrived.wait()
+
+    _Clock.current += timedelta(days=1)
+    monkeypatch.setattr(PreviewResult, "is_expired", lambda *_: False)
+    await _send(on_b, ORDER, preview_id=preview_id)
+    hold.release.set()
+    assert isinstance((await _finish(refused))[0], UpstreamError)
+    assert on_b.risk.state.get_order_count(_Clock.current.date().isoformat()) == 1
+
+
 # ----- interrupted -----
 
 
@@ -277,15 +363,39 @@ async def test_interrupted_wait_says_that_the_request_was_sent(on_b, change, cap
     task = asyncio.create_task(_send(on_b, change))
     await confirm.arrived.wait()
     caplog.clear()
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.ERROR):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
-    assert "was sent" in caplog.text and "ref" in caplog.text
+    assert "was sent (deal reference ref)" in caplog.text
     assert [(line["deal_reference"], line["status"]) for line in _audit(on_b)] == [
         ("ref", "SUBMITTED")
     ]
+
+
+class _Interrupted(BaseException):
+    """Ctrl-C as Python 3.10 raises it: at once, wherever the program is."""
+
+
+@pytest.mark.parametrize("wait", [True, False])
+@pytest.mark.parametrize("at_once", [True, False], ids=["raised", "cancelled"])
+@every_execute
+async def test_interrupted_while_the_order_is_recorded_says_that_it_was_sent(
+    on_b, change, at_once, wait, monkeypatch, caplog
+):
+    def interrupted(*_: Any) -> None:
+        if at_once:
+            raise _Interrupted
+        task.cancel()
+
+    monkeypatch.setattr(on_b.risk.state, "set_preview_deal_reference", interrupted)
+    task = asyncio.create_task(_send(on_b, change, wait=wait))
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(_Interrupted if at_once else asyncio.CancelledError):
+            await task
+    assert "was sent (deal reference ref)" in caplog.text
+    assert [line["deal_reference"] for line in _audit(on_b)] == ["ref"]
 
 
 @every_change
@@ -293,7 +403,7 @@ async def test_interrupted_request_says_that_it_may_have_been_processed(on_b, ch
     hold = on_b.broker.hold(change)
     task = asyncio.create_task(_send(on_b, change))
     await hold.arrived.wait()
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.ERROR):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -309,14 +419,28 @@ async def test_interrupted_request_says_that_it_may_have_been_processed(on_b, ch
         httpx.ReadTimeout("timed out"),
         httpx.ReadError("connection reset"),
         httpx.RemoteProtocolError("Server disconnected without sending a response."),
+        httpx.DecodingError("incorrect header check"),
+        _Http(500, {"errorCode": "error.internal"}),
         _Http(502, {}),
     ],
-    ids=["timeout", "dropped", "disconnected", "bad_gateway"],
+    ids=["timeout", "dropped", "disconnected", "encoding", "server_error", "bad_gateway"],
 )
+@pytest.mark.parametrize("resent", [False, True], ids=["first", "after_401"])
 @every_change
-async def test_request_without_a_clear_answer_may_have_been_processed(on_b, change, outcome):
+async def test_request_without_a_clear_answer_may_have_been_processed(
+    on_b, change, outcome, resent
+):
+    if resent:
+        hold = on_b.broker.hold(change)
+        hold.refusal = _Http(401, {"errorCode": "error.invalid.session.token"})
+        task = asyncio.create_task(_send(on_b, change))
+        await hold.arrived.wait()
+        hold.release.set()
+    else:
+        task = _send(on_b, change)
     _answer(on_b, change, outcome)
-    error = (await _finish(_send(on_b, change)))[0]
+    error = (await _finish(task))[0]
+    assert on_b.broker.calls.count(change) == 1 + resent
     assert isinstance(error, UpstreamError), error
     assert error.code == ErrorCode.UPSTREAM_ERROR
     assert "may have processed" in error.message and "before repeating" in error.message
@@ -327,10 +451,19 @@ async def test_request_without_a_clear_answer_may_have_been_processed(on_b, chan
     [
         httpx.ConnectError("no route to host"),
         httpx.ConnectTimeout("timed out"),
+        httpx.PoolTimeout("timed out"),
+        httpx.ProxyError("407 Proxy Authentication Required"),
         _Http(400, {"errorCode": "error.invalid.stoploss"}),
         _Http(429, {"errorCode": "error.too-many.requests"}),
     ],
-    ids=["no_connection", "connect_timeout", "refused", "rate_limit"],
+    ids=[
+        "no_connection",
+        "connect_timeout",
+        "no_free_connection",
+        "proxy",
+        "refused",
+        "rate_limit",
+    ],
 )
 async def test_request_that_did_not_get_through_is_not_called_processed(on_b, outcome):
     _answer(on_b, CLOSE, outcome)
