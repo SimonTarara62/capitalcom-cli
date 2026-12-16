@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from capital_cli.core import session as session_mod
-from capital_cli.core.errors import CapitalCLIError, ErrorCode
+from capital_cli.core.errors import CapitalCLIError, ErrorCode, UpstreamError
 from capital_cli.core.models import PreviewResult
 from tests.test_session_account_reapply import _env
 from tests.test_session_relogin import _Http
@@ -537,15 +537,28 @@ async def test_order_after_a_switch_with_an_unknown_outcome(on_b, outcome, new_p
     switch.cancel()
 
 
-async def test_refused_switch_keeps_the_session(on_b):
+@pytest.mark.parametrize("new_process", [False, True], ids=["same_process", "new_process"])
+async def test_refused_switch_keeps_the_session(on_b, new_process):
     switching = on_b.broker.hold(SWITCH)
     switching.refusal = _Http(400, {"errorCode": "error.invalid.accountId"})
     switching.release.set()
     assert isinstance((await _finish(on_b.manager.switch_account("X")))[0], CapitalCLIError)
 
-    on_b.new_process()
+    if new_process:
+        on_b.new_process()
     _assert_next_order_is_on_b(on_b, await on_b.execute(on_b.preview()))
     assert LOGIN not in on_b.broker.calls
+
+
+async def test_switch_on_a_session_that_ended_works_the_next_time(on_b):
+    # `capctl session switch` twice: the first one finds out that the session has ended.
+    on_b.broker.sessions.clear()
+    assert isinstance((await _finish(on_b.manager.switch_account("A")))[0], CapitalCLIError)
+
+    on_b.new_process()
+    await on_b.manager.ensure_logged_in()
+    await on_b.manager.switch_account("A")
+    assert on_b.manager.account_id == on_b.broker_account() == "A"
 
 
 async def test_refused_switch_is_reported_when_the_state_file_fails(on_b, monkeypatch):
@@ -563,6 +576,38 @@ async def test_refused_switch_is_reported_when_the_state_file_fails(on_b, monkey
 
     assert "error.invalid.accountId" in str(result)
     assert on_b.manager.account_id == on_b.broker_account() == "B"
+
+
+async def test_remembered_account_that_the_broker_refuses_is_named(on_b):
+    for attempt in range(2):
+        selecting = on_b.broker.hold(SWITCH)
+        selecting.refusal = _Http(400, {"errorCode": "error.invalid.accountId"})
+        selecting.release.set()
+        result = (await _finish(on_b.manager.login(force=True)))[0]
+        assert isinstance(result, UpstreamError), result
+        assert result.details["status_code"] == 400
+        assert "account B" in result.message and "error.invalid.accountId" in result.message
+        assert "Log in with another account" in result.message, attempt
+        on_b.new_process()
+
+    # The way out that the message names:
+    await on_b.manager.login(account_id="C")
+    assert on_b.manager.selected_account_id == on_b.manager.account_id == "C"
+    assert on_b.broker_account() == "C"
+
+
+@pytest.mark.parametrize("active", ["A", "B", "C"])
+async def test_login_with_an_account_on_a_valid_session_selects_it(on_b, active):
+    # A pin (`--account`) may have left the session on an account that is not remembered.
+    if active != "B":
+        await on_b.manager._switch(active, remember=False)
+    await on_b.manager.login(account_id="C")
+
+    assert LOGIN not in on_b.broker.calls
+    on_b.new_process()
+    result = await on_b.trading.close_position("D1", confirm=True, wait=False)
+    assert result["active_account_id"] == "C"
+    assert on_b.broker.done == [(*CLOSE, "C")]
 
 
 @pytest.mark.parametrize("status", [400, 403, 429])
@@ -811,8 +856,9 @@ def test_loop_that_ended_with_an_order_on_its_way_does_not_block_the_next(setup)
         first.close()
 
 
+@pytest.mark.parametrize("closed", [False, True], ids=["stopped", "closed"])
 @pytest.mark.parametrize("what", ["login", "switch"])
-def test_loop_that_ended_in_the_middle_of_a_login_or_switch(setup, what):
+def test_loop_that_ended_in_the_middle_of_a_login_or_switch(setup, what, closed):
     async def stop_halfway() -> asyncio.Task:
         await setup.manager.login()
         await setup.manager.switch_account("B")
@@ -829,6 +875,8 @@ def test_loop_that_ended_in_the_middle_of_a_login_or_switch(setup, what):
 
     first = asyncio.new_event_loop()
     task = first.run_until_complete(stop_halfway())
+    if closed:  # without cancelling its tasks, unlike asyncio.run()
+        first.run_until_complete(first.shutdown_asyncgens())
     try:
         result = asyncio.run(asyncio.wait_for(setup.execute(setup.preview()), timeout=5))
         _assert_next_order_is_on_b(setup, result)

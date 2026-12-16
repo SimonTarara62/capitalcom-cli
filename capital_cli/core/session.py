@@ -32,7 +32,7 @@ _NO_REQUEST = SessionTokens(cst="", x_security_token="")
 def _switch_refused(exc: BaseException) -> bool:
     """True when a failed account switch certainly left the session on its account."""
     if isinstance(exc, SessionError | RateLimitError):
-        return True
+        return exc.details.get("status_code") != 401  # 401: the session has ended
     status = exc.details.get("status_code") if isinstance(exc, UpstreamError) else None
     return isinstance(status, int) and 400 <= status <= 499
 
@@ -77,8 +77,12 @@ class SessionManager:
             self._in_progress = True
             try:
                 yield
-            finally:
+            except GeneratorExit:
+                raise  # abandoned halfway with its event loop: the mark has to stay
+            except BaseException:
                 self._in_progress = False
+                raise
+            self._in_progress = False
 
     def _active_account(self) -> str | None:
         return self.account_id
@@ -245,9 +249,11 @@ class SessionManager:
             # Check if already logged in
             if not force and self.tokens and not self.tokens.is_expired():
                 logger.debug("Session still valid, skipping login")
-                return {"message": "Session already active"}
-
-            response_data, switched = await self._login_locked(account_id=account_id)
+                response_data, switched = {"message": "Session already active"}, False
+                if account_id and not (account_id == self.account_id == self.selected_account_id):
+                    _, switched = await self._switch_locked(account_id, remember=True)
+            else:
+                response_data, switched = await self._login_locked(account_id=account_id)
         if switched:
             await self._notify_switched()
         return response_data
@@ -398,6 +404,7 @@ class SessionManager:
                         self._persist_session()
                     except Exception as error:  # noqa: BLE001 - the refusal matters more
                         logger.warning(f"The session could not be saved: {error}")
+                self._explain_refused_selection(account_id, remember, e)
                 raise
             logger.debug(f"Account {account_id} is already active")
             result = {}
@@ -409,6 +416,25 @@ class SessionManager:
         self._persist_session()
 
         return result, switched
+
+    def _explain_refused_selection(
+        self, account_id: str, remember: bool, error: BaseException
+    ) -> None:
+        """Raise a clearer error when the remembered account, not a chosen one, is refused."""
+        if (
+            isinstance(error, UpstreamError)
+            and not isinstance(error, RateLimitedError)
+            and _switch_refused(error)
+            and not remember
+            and account_id == self.selected_account_id
+            and account_id != self.config.cap_default_account_id
+        ):
+            raise UpstreamError(
+                f"The remembered account {account_id} could not be selected "
+                f"({error.message}). Log in with another account, or log out to forget it.",
+                status_code=error.details.get("status_code"),
+                response_body=error.details.get("response_body"),
+            ) from error
 
     async def _notify_switched(self) -> None:
         """Run the listeners; without the lock, so they can use the session."""

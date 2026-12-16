@@ -41,6 +41,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   record.** After a timeout, a dropped connection or a server error the broker may
   have switched, while `capctl` went on with the old account, also in the next
   command. The next request now logs in again and selects the remembered account.
+- **`session login --account ID` on a session that is still valid selects and
+  remembers the account.** Before, it did nothing, and the next command ran on the
+  account remembered earlier.
+- **A remembered account that the broker refuses is named in the error,** with the
+  ways out. Before, the next command went on with the broker's default account.
 
 ## [0.8.1] - 2026-12-13
 
