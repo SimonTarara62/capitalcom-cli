@@ -92,6 +92,9 @@ Plain pip (into the active environment):
 pip install capitalcom-cli
 ```
 
+To check that a downloaded release was built by this repository's release
+workflow, see [Verifying a release](SECURITY.md#verifying-a-release).
+
 To get the latest unreleased code instead of the last published release, replace
 the package name `capitalcom-cli` with
 `git+https://github.com/SimonTarara62/capitalcom-cli.git` in any command above.
