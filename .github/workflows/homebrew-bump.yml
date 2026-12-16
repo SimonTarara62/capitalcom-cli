@@ -1,34 +1,49 @@
 name: Bump Homebrew formula
+
+# The release workflow calls this last, after the published files are verified.
+# A manual run repeats a bump for a published version.
 on:
-  push:
-    tags: ["v*"]
-  # Manual run: re-do a bump for an existing release tag without pushing a new tag.
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to bump the formula to (vX.Y.Z)"
+        type: string
+        required: true
+    secrets:
+      HOMEBREW_TAP_TOKEN:
+        description: "Token that can push a branch and open a pull request in the tap"
+        required: true
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to bump the formula to (e.g. v0.7.0)"
+        description: "Release tag to bump the formula to (vX.Y.Z)"
         required: true
+
+permissions:
+  contents: read
 
 jobs:
   bump:
     runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 30
     env:
-      TAG: ${{ inputs.tag || github.ref_name }}
+      TAG: ${{ inputs.tag }}
       PACKAGE: capitalcom-cli
       TAP: SimonTarara62/homebrew-tap
       FORMULA: capctl
     steps:
       # A PyPI file URL contains a per-file hash path, so it cannot be derived
       # from the previous release's URL: ask PyPI for the real sdist URL and
-      # its sha256. The Release workflow publishes from the same tag push, so
-      # wait until the version is there (up to ~20 minutes).
+      # its sha256. The release workflow calls this after the files are published,
+      # but PyPI's index can lag: wait until the version is there (up to ~20 minutes).
       - name: Resolve the sdist on PyPI
         id: sdist
         run: |
           version="${TAG#refs/tags/}"
           version="${version#v}"
-          if ! [[ "$version" =~ ^[0-9]+(\.[0-9A-Za-z]+)*$ ]]; then
-            echo "::error::'${TAG}' is not a release tag"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'${TAG}' is not a final release tag (vX.Y.Z)"
             exit 1
           fi
           for attempt in $(seq 1 40); do

@@ -16,7 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CI_DIR = ROOT / "ci"
 
 # Workflows that do not follow the rules below yet; the tasks that convert them empty this set.
-NOT_YET = {"release.yml", "homebrew-bump.yml"}
+NOT_YET = {"release.yml"}
+# Workflows that run only shell steps and use no action.
+NO_USES = {"homebrew-bump.yml"}
 CHECKED = [name for name in all_names() if name not in NOT_YET]
 
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}\s+#\s*v\d+(\.\d+){0,2}\S*$")
@@ -53,7 +55,7 @@ def test_every_checked_workflow_declares_read_only_workflow_permissions():
 def test_every_action_is_pinned_to_a_commit_with_a_version_comment():
     for name in CHECKED:
         lines = uses_lines(name)
-        assert lines, name
+        assert lines or name in NO_USES, name
         for line in lines:
             assert LOCAL_WORKFLOW.match(line) or PINNED.match(line), f"{name}: {line}"
 
