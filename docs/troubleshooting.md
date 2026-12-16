@@ -118,6 +118,10 @@ closed). Every command that logs in stops, so that nothing runs on another accou
 accident. Choose another account with `capctl session login --account ID` (SDK:
 `app.session.login(account_id=...)`), or forget it with `capctl session logout`.
 
+After an update from 0.8.1 or older this can also happen with a second Capital.com
+login that never chose an account. The old version did not save whose account it was,
+so each login first takes it over. The same two ways out apply, once per login.
+
 ### Exit 2: "Preview ... is a working-order preview. Execute it as a working order."
 Error code `INVALID_REQUEST`. The preview was made with `trade preview-order`;
 run `trade execute-order` with it. Nothing was sent and the preview is still

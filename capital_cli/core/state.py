@@ -211,9 +211,10 @@ class StateStore:
 
     def load_session(self, owner: str) -> dict[str, Any] | None:
         data = self._read()
-        sess = _sessions(data).get(owner)
-        if sess is None:
+        sessions = _sessions(data)
+        if owner not in sessions:
             return _from_old_session(data, owner)
+        sess = sessions[owner]
         if not isinstance(sess, dict) or not sess.get("cst") or not sess.get("x_security_token"):
             return None
         return sess
@@ -221,10 +222,8 @@ class StateStore:
     def clear_session(self, owner: str) -> None:
         with self._locked():
             data = self._read()
-            _sessions(data).pop(owner, None)
-            old = _old_session(data, owner)
-            if old is not None:  # or the next load would bring its account back
-                old["cleared_by"] = [*old.get("cleared_by", []), owner]
+            # Empty, not removed: the next load would take over an old record again.
+            _sessions(data)[owner] = {}
             self._write(data)
 
 
@@ -234,24 +233,17 @@ def _sessions(data: dict[str, Any]) -> dict[str, Any]:
     return data["sessions"]
 
 
-def _old_session(data: dict[str, Any], owner: str) -> dict[str, Any] | None:
-    """The single record that versions up to 0.8.1 keep, unless ``owner`` has cleared it.
+def _from_old_session(data: dict[str, Any], owner: str) -> dict[str, Any] | None:
+    """The account selected in the single record of versions up to 0.8.1, as an expired session.
 
-    It is never removed: an older version may share the file (the MCP server bundles its
-    own SDK), and would go on with the default account if the record were gone.
+    Only for an ``owner`` without a record of its own. The old one does not say whose login
+    it is, so its tokens are never used. It stays in the file: an older version may share
+    the file, and would go on with the default account if its record were gone.
     """
     old = data.get("session")
     if not isinstance(old, dict) or old.get("env") != owner.partition(":")[0]:
         return None
-    return None if owner in old.get("cleared_by", []) else old
-
-
-def _from_old_session(data: dict[str, Any], owner: str) -> dict[str, Any] | None:
-    """The account selected in an old record, as an expired session.
-
-    The record does not say whose login it is, so its tokens are never used.
-    """
-    selected = (_old_session(data, owner) or {}).get("selected_account_id")
+    selected = old.get("selected_account_id")
     if not selected:
         return None
     return {

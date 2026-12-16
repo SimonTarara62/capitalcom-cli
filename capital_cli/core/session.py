@@ -43,7 +43,7 @@ def session_owner(env: str, identifier: str) -> str:
 
     The API key is not part of it: after a new key the remembered account still applies.
     """
-    login = hashlib.sha256(identifier.strip().casefold().encode()).hexdigest()
+    login = hashlib.sha256(identifier.strip().lower().encode()).hexdigest()
     return f"{env}:{login[:16]}"
 
 

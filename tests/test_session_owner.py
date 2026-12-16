@@ -114,8 +114,7 @@ async def test_account_of_an_old_record_is_taken_over_without_its_session(run):
     assert manager.account_id == "B"
 
     # An older version that uses the same file goes on as before.
-    kept = json.loads(run.file.read_text())["session"]
-    assert {key: kept[key] for key in old} == old
+    assert json.loads(run.file.read_text())["session"] == old
 
 
 @pytest.mark.parametrize("log_in_first", [True, False])
@@ -131,15 +130,40 @@ async def test_logout_forgets_the_old_record_for_its_own_login_only(run, log_in_
     await run(**other).logout()
     assert run(**other).selected_account_id is None
     assert run().selected_account_id is None
-    kept = json.loads(run.file.read_text())["session"]
-    assert {key: kept[key] for key in old} == old
+    assert json.loads(run.file.read_text())["session"] == old
 
 
-async def test_own_record_wins_over_an_old_one(run):
-    await _choose(run(), "C")
+@pytest.mark.parametrize("chosen", ["C", None])
+async def test_own_record_wins_over_an_old_one(run, chosen):
+    if chosen:
+        await _choose(run(), chosen)
+    else:
+        await run().ensure_logged_in()
     _old_record(run)
     manager = run()
-    assert manager.tokens is not None and manager.selected_account_id == "C"
+    assert manager.tokens is not None and manager.selected_account_id == chosen
+
+
+@pytest.mark.parametrize("before", ["logout", "nothing_selected", "no_tokens"])
+async def test_old_record_written_later_is_not_taken_over(run, before):
+    """The older version goes on and replaces its record; this login has had its own."""
+    _old_record(run)
+    if before == "logout":
+        await run().logout()
+    else:
+        await run().ensure_logged_in()
+        data = json.loads(run.file.read_text())
+        (own,) = data["sessions"].values()
+        own["selected_account_id"] = None
+        own["last_used_at"] = "2026-01-01T00:00:00+00:00"
+        if before == "no_tokens":
+            own["cst"] = ""
+        run.file.write_text(json.dumps(data))
+        assert run().selected_account_id is None  # any command may remove the ended session
+    _old_record(run, account_id="C", selected_account_id="C")
+
+    manager = run()
+    assert manager.tokens is None and manager.selected_account_id is None
 
 
 @pytest.mark.parametrize(
@@ -153,11 +177,18 @@ async def test_old_record_that_says_nothing_is_ignored(run, changes):
     assert manager.tokens is None and manager.selected_account_id is None
 
 
-@pytest.mark.parametrize("sessions", ["x", [], {"demo": 1}, None])
+OWN = session_mod.session_owner("demo", "id@example.com")
+
+
+@pytest.mark.parametrize(
+    "sessions",
+    ["x", [], None, *({OWN: own} for own in (1, "x", [], None, {"cst": ["x"]}))],
+    ids=str,
+)
 async def test_corrupt_records_count_as_none(run, sessions):
     run.file.write_text(json.dumps({"sessions": sessions, "session": sessions}))
     manager = run()
-    assert manager.tokens is None
+    assert manager.tokens is None and manager.selected_account_id is None
     await _choose(manager, "B")
     assert run().selected_account_id == "B"
 
@@ -176,4 +207,6 @@ def test_other_parts_of_the_file_are_kept(tmp_path):
 def test_owner_depends_on_environment_and_login_only():
     owner = session_mod.session_owner
     assert owner("demo", "a@b.c") == owner("demo", "A@b.c ")
-    assert len({owner(e, i) for e in ("demo", "live") for i in ("a@b.c", "d@b.c")}) == 4
+    logins = ["max@straße.example", "max@strasse.example"]
+    logins += [f"a{n}@b.c" for n in range(1000)] + [f"a@{n}.c" for n in range(1000)]
+    assert len({owner(env, login) for env in ("demo", "live") for login in logins}) == 4004
