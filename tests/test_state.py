@@ -420,7 +420,7 @@ def test_write_is_tried_again_while_the_state_file_is_being_read(state_file, mon
     assert StateStore().get_order_count("2026-12-16") == 1
 
 
-def test_refused_read_is_not_taken_for_an_empty_state_file(state_file, monkeypatch):
+def test_read_is_tried_again_while_the_state_file_is_being_replaced(state_file, monkeypatch):
     # Read as empty, the daily order limit would start again at 0.
     from capital_cli.core.state import StateStore
 
@@ -440,6 +440,50 @@ def test_refused_read_during_an_update_keeps_the_other_records(state_file, monke
     StateStore().increment_order_count("2026-12-16")
 
     assert StateStore().load_preview(preview.preview_id) is not None
+
+
+def test_state_file_that_stays_unreadable_is_an_error_not_an_empty_file(state_file, monkeypatch):
+    # Read as empty, an executed preview could be claimed again, the daily order limit
+    # would start at 0, and the next write would drop every record.
+    from pathlib import Path
+
+    from capital_cli.core.errors import CapitalCLIError, ErrorCode
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    preview = _make_preview()
+    store.save_preview(preview)
+    assert store.claim_preview(preview, _T1) is None
+    before = state_file.read_bytes()
+    real_read = Path.read_text
+
+    def deny(self, *args, **kwargs):
+        if self == state_file:
+            raise PermissionError(13, "Permission denied")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deny)
+    for use in (
+        lambda: store.claim_preview(preview, _T1),
+        lambda: store.get_order_count("2026-12-16"),
+        lambda: store.load_preview(preview.preview_id),
+        lambda: store.increment_order_count("2026-12-16"),
+    ):
+        with pytest.raises(CapitalCLIError) as excinfo:
+            use()
+        assert excinfo.value.code == ErrorCode.INTERNAL_ERROR
+        assert "cannot be read" in excinfo.value.message
+        assert str(state_file) in excinfo.value.message
+    assert state_file.read_bytes() == before
+    assert not _lock_path(state_file).exists()
+
+
+def test_missing_or_damaged_state_file_still_counts_as_empty(state_file):
+    from capital_cli.core.state import StateStore
+
+    assert StateStore().get_order_count("2026-12-16") == 0
+    state_file.write_text("{not json")
+    assert StateStore().get_order_count("2026-12-16") == 0
 
 
 def test_write_that_stays_refused_fails_promptly(state_file, monkeypatch):
@@ -480,6 +524,10 @@ def _run_together(*workers) -> list[str]:
     for t in threads:
         t.join()
     return failures
+
+
+# The next two tests put load on the file. Only Windows refuses operations on a file in use,
+# so only the Windows CI jobs can make them fail.
 
 
 def test_many_writers_never_fail_on_the_lock_file(state_file):

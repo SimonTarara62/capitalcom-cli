@@ -197,6 +197,13 @@ capctl waits up to 10 seconds for it; a lock older than 5 seconds is treated as
 left behind and removed automatically. If you still see this message, remove the
 lock file named in it, provided no other capctl process is running.
 
+### "State file cannot be read: ..."
+The state file exists, but your user may not read it, for example because
+capctl once ran with `sudo`. It records which previews were executed and how
+many orders were sent today, so capctl stops instead of starting from zero.
+Make the file yours again, for example with
+`sudo chown "$USER" ~/.config/capital-cli/state.json`.
+
 ### Where is my state stored?
 Trade previews, the daily order counter, and (by default) the cached
 short-lived session token persist in `~/.config/capital-cli/state.json`

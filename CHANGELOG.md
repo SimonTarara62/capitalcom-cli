@@ -17,9 +17,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Windows: several `capctl` processes or threads can use the state file at
   the same time.** Windows refuses for a moment to create, replace or open a
   file that is in use or being deleted. Taking the lock or writing the file
-  could then fail with "Permission denied", and a refused read counted as an
-  empty file, so the daily order count read as 0 and a write could drop the
-  stored previews. The operation is now tried again for up to half a second.
+  could then fail with "Permission denied". The operation is now tried again
+  for up to half a second.
+- **A state file that cannot be read is an error, no longer an empty file.**
+  Taken for empty, it reset the daily order count, allowed a preview that was
+  already executed to be claimed again, and was overwritten by the next write.
+  Commands that need the state file now stop with "State file cannot be read".
+  A missing or damaged file still counts as empty.
 
 ## [0.8.1] - 2026-12-13
 

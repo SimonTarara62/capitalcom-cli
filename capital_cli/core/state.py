@@ -89,10 +89,23 @@ class StateStore:
                     lock.unlink()
 
     def _read(self) -> dict[str, Any]:
+        """Return the stored state; empty if the file is missing or not valid JSON.
+
+        A file that exists but cannot be read is an error. Taken for empty, it would
+        forget which previews were executed and how many orders were sent today, and
+        the next write would make that permanent.
+        """
         try:
             return json.loads(_retry_refused(self.path.read_text))
-        except (OSError, json.JSONDecodeError):
+        except (FileNotFoundError, json.JSONDecodeError):
             return {}
+        except OSError as e:
+            raise CapitalCLIError(
+                ErrorCode.INTERNAL_ERROR,
+                f"State file cannot be read: {self.path} ({e.strerror or e}). "
+                "It records executed previews and today's order count, so nothing is done "
+                "without it. Make the file readable for your user.",
+            ) from e
 
     def _write(self, data: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -278,6 +291,7 @@ def _try_create(path: Path, content: str = "") -> bool:
     except PermissionError:
         # Still refused: a file that stays pending deletion counts as existing;
         # anything else (e.g. an unwritable directory) is a real error.
+        # os.path.exists, because Path.exists can itself raise PermissionError here.
         if os.path.exists(path):
             return False
         raise
