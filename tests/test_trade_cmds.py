@@ -91,7 +91,6 @@ def _arm_execution(monkeypatch):
     preview.normalized_request = {"epic": "GOLD", "direction": "BUY", "size": 1.0}
     risk.validate_execution_guards = MagicMock(return_value=None)
     risk.get_preview = MagicMock(return_value=preview)
-    risk.increment_order_count = MagicMock()
     monkeypatch.setattr("capital_cli.services.trading.get_risk_engine", lambda: risk)
     return risk
 

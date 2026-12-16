@@ -14,6 +14,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `RELEASING.md`. No change to the CLI or the SDK.
 
 ### Fixed
+- **An error after an order was sent no longer hides the order.** When the
+  confirmation could not be read (a rate limit, a lost session, an invalid answer),
+  `execute-*`, `close`, `cancel` and `amend-*` failed as if nothing had been sent,
+  and the deal reference was lost. They now return the result with the deal reference
+  and the confirmation status `TIMEOUT`; `confirmation.error` holds the reason (#46).
+- **An order is counted before it is sent.** If the state file cannot be written, the
+  order is not sent. Before, it was sent and the command then failed. An order without
+  a clear answer now counts towards `CAP_MAX_ORDERS_PER_DAY`, because it may have
+  landed; an order that the broker refused still does not.
+- **A request without a clear answer says so.** After a timeout, a dropped connection
+  or an HTTP 5xx, the error of a request that changes something says that the broker
+  may have processed it. A dropped connection is now an `UPSTREAM_ERROR` (exit code 7)
+  instead of an `INTERNAL_ERROR`. Interrupting such a request logs a warning, with the
+  deal reference if there is one.
 - **Windows: several `capctl` processes or threads can use the state file at
   the same time.** Windows refuses for a moment to create, replace or open a
   file that is in use or being deleted. Taking the lock or writing the file

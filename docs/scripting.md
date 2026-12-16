@@ -82,8 +82,14 @@ esac
 A confirmation result of `{"status": "TIMEOUT"}` (from `execute-position`,
 `execute-order`, `close`, `cancel`, or `amend-*` with `--wait`) is **ambiguous**:
 the request may have reached the broker and the order may have landed — capctl
-simply stopped waiting for the confirmation. There is **no broker idempotency
-key**, so blindly re-running `execute-*` can place a **duplicate** order.
+has no confirmation of it. There is **no broker idempotency key**, so blindly
+re-running `execute-*` can place a **duplicate** order.
+
+`TIMEOUT` is also the status when the confirmation, or the broker's answer to the
+request, could not be read (a rate limit, a lost session, an invalid answer). The
+confirmation then has an `error` with `code` and `message`. The command still exits
+with 0, and the result has the `dealReference` unless the answer itself was
+unreadable. `capctl trade confirm <dealReference>` reads the confirmation later.
 
 On TIMEOUT, an automation or agent MUST reconcile before retrying:
 
@@ -103,6 +109,11 @@ preview. If it names a deal reference, the broker accepted the request for
 processing; the confirmation can still report a rejection, so check
 `capctl trade positions` / `capctl trade orders` (or the confirmation) for the
 outcome.
+
+A command that fails because the broker's answer never arrived, or with an HTTP 5xx,
+exits with 7, and its message says that the broker **may have processed** the
+request. Reconcile in the same way. Such an order counts towards
+`CAP_MAX_ORDERS_PER_DAY`; an order that the broker refused does not.
 
 The same applies to `close`/`cancel`/`amend-*`: re-check `trade positions` /
 `trade orders` to see whether the mutation already took effect.

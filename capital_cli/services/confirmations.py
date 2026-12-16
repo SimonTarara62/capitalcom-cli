@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from capital_cli.core.errors import CapitalCLIError, ErrorCode
 from capital_cli.core.http_client import get_client
 from capital_cli.core.utils import poll_until
 
@@ -47,6 +48,24 @@ async def wait_for_confirmation(
     if "dealStatus" in result:
         result = {**result, "status": result["dealStatus"]}
     return result
+
+
+def unconfirmed(reason: str, error: Exception) -> dict[str, Any]:
+    """The confirmation of a request that was sent, when ``error`` keeps its outcome unknown.
+
+    It has the status of a confirmation that did not arrive in time, because the caller has
+    to do the same: check before repeating the request. ``error`` tells the two apart.
+    """
+    message = error.message if isinstance(error, CapitalCLIError) else str(error)
+    return {
+        "status": "TIMEOUT",
+        "message": f"{reason} The request was sent: check open positions and orders before "
+        "repeating it.",
+        "error": {
+            "code": error.code if isinstance(error, CapitalCLIError) else ErrorCode.INTERNAL_ERROR,
+            "message": message or type(error).__name__,
+        },
+    }
 
 
 def mutation_status(data: dict[str, Any]) -> str:

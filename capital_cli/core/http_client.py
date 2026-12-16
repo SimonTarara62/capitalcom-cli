@@ -27,6 +27,13 @@ logger = logging.getLogger(__name__)
 TOO_MANY_REQUESTS = "error.too-many.requests"
 INVALID_API_KEY = "error.invalid.api.key"
 
+# Said about a request that changes something when its answer is missing or a 5xx.
+_MAY_BE_PROCESSED = (
+    "The broker may have processed this request: check the current state before repeating it."
+)
+# Failures before anything was sent.
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
 
 def _broker_error_code(response: httpx.Response) -> str | None:
     """The broker's ``errorCode`` from an error response body, if it has one."""
@@ -271,15 +278,22 @@ class CapitalClient:
                         params=params,
                         headers=headers,
                     )
-            except (httpx.TimeoutException, httpx.ConnectError) as e:
+            except asyncio.CancelledError:
+                if changes:
+                    logger.warning(f"{method.upper()} {path} was interrupted. {_MAY_BE_PROCESSED}")
+                raise
+            except httpx.RequestError as e:
+                if not changes and not isinstance(e, httpx.TimeoutException | httpx.ConnectError):
+                    raise
                 attempt += 1
                 logger.warning(f"Request timeout/error (attempt {attempt}/{max_retries}): {e}")
 
                 # Only retry safe operations (GETs)
                 if not is_get or attempt >= max_retries:
-                    raise UpstreamError(
-                        f"Request failed after {max_retries} attempts: {str(e)}"
-                    ) from e
+                    message = f"Request failed after {max_retries} attempts: {str(e)}"
+                    if changes and not isinstance(e, _NOT_SENT):
+                        message = f"{message.rstrip('.')}. {_MAY_BE_PROCESSED}"
+                    raise UpstreamError(message) from e
 
                 # Exponential backoff
                 await asyncio.sleep(min(2 ** (attempt - 1), 10))
@@ -358,8 +372,11 @@ class CapitalClient:
                         broker_error_code=broker_code,
                     )
 
+                message = f"HTTP {response.status_code}: {error_message}"
+                if changes and response.status_code >= 500:
+                    message = f"{message.rstrip('.')}. {_MAY_BE_PROCESSED}"
                 raise UpstreamError(
-                    f"HTTP {response.status_code}: {error_message}",
+                    message,
                     status_code=response.status_code,
                     response_body=error_body,
                 )

@@ -94,6 +94,8 @@ class RiskEngine:
         # Preview cache: {preview_id: PreviewResult} (in-process fast path;
         # the persistent copy in StateStore is the source of truth)
         self._preview_cache: dict[str, PreviewResult] = {}
+        # Day on which the order of a claimed preview was counted
+        self._counted_on: dict[str, str] = {}
 
     def _check_daily_limit(self) -> RiskCheck:
         """Check if daily order limit is reached (persisted across invocations)."""
@@ -118,11 +120,12 @@ class RiskEngine:
             message=f"Daily orders: {count}/{self.config.cap_max_orders_per_day}",
         )
 
-    def increment_order_count(self) -> None:
-        """Increment the persisted daily order counter."""
+    def increment_order_count(self) -> str:
+        """Increment the persisted daily order counter and return the day it counted on."""
         # The trading "day" is the UTC day (matches the broker's server time).
         today = datetime.now(timezone.utc).date().isoformat()
         self.state.increment_order_count(today)
+        return today
 
     async def _get_market_details(self, epic: str) -> dict[str, Any]:
         """Fetch market details including dealing rules."""
@@ -584,23 +587,25 @@ class RiskEngine:
         return preview
 
     def claim_preview(self, preview_id: str) -> PreviewResult:
-        """Claim a preview for a single execution (call right before the POST).
+        """Claim a preview for a single execution and count its order (right before the POST).
 
-        In ``allow`` mode this only returns the preview. Otherwise the claim is
-        persisted to the state file and the cache; a preview already claimed
-        (in this process or any other) raises PREVIEW_ALREADY_USED. Store
-        errors propagate: if the claim cannot be recorded, the order must not
-        be sent.
+        The claim is persisted to the state file and the cache; a preview already
+        claimed (in this process or any other) raises PREVIEW_ALREADY_USED. In
+        ``allow`` mode there is no claim, only the count. Store errors propagate: an
+        order that cannot be recorded must not be sent. Recording it afterwards
+        instead could fail and hide an order that the broker took.
         """
         preview = self.get_preview(preview_id)
         if not self.config.preview_single_use:
+            self._counted_on[preview_id] = self.increment_order_count()
             return preview
 
         now = datetime.now(timezone.utc)
         deal_reference = preview.deal_reference
         already_used = preview.executed_at is not None
         if not already_used:
-            existing = self.state.claim_preview(preview, now)
+            today = now.date().isoformat()
+            existing = self.state.claim_preview(preview, now, count_on=today)
             if existing is not None:
                 already_used = True
                 deal_reference = existing.deal_reference or deal_reference
@@ -617,23 +622,29 @@ class RiskEngine:
                 )
             raise PreviewError(message, code=ErrorCode.PREVIEW_ALREADY_USED)
 
+        self._counted_on[preview_id] = today
         claimed = preview.model_copy(update={"executed_at": now})
         self._preview_cache[preview_id] = claimed
         return claimed
 
     def release_preview_claim(self, preview_id: str) -> None:
-        """Clear a claim after the broker definitely did not accept the order (best effort)."""
-        if not self.config.preview_single_use:
-            return
+        """Undo a claim and its count: the broker certainly did not accept the order.
+
+        Best effort: what cannot be undone stays claimed and counted, which fails closed.
+        """
+        counted_on = self._counted_on.pop(preview_id, None)
+        single_use = self.config.preview_single_use
         cached = self._preview_cache.get(preview_id)
-        if cached is not None:
+        if single_use and cached is not None:
             self._preview_cache[preview_id] = cached.model_copy(
                 update={"executed_at": None, "deal_reference": None}
             )
         try:
-            self.state.release_preview_claim(preview_id)
+            if single_use:
+                self.state.release_preview_claim(preview_id, counted_on=counted_on)
+            elif counted_on is not None:
+                self.state.increment_order_count(counted_on, by=-1)
         except (OSError, CapitalCLIError) as e:
-            # Best effort: the stored claim stays, which fails closed.
             logger.warning(f"Could not release claim for preview {preview_id}: {e}")
 
     def record_preview_execution(self, preview_id: str, deal_reference: str | None) -> None:

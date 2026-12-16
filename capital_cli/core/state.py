@@ -142,8 +142,12 @@ class StateStore:
             if data.get("previews", {}).pop(preview_id, None) is not None:
                 self._write(data)
 
-    def claim_preview(self, preview: PreviewResult, executed_at: datetime) -> PreviewResult | None:
+    def claim_preview(
+        self, preview: PreviewResult, executed_at: datetime, *, count_on: str | None = None
+    ) -> PreviewResult | None:
         """Atomically mark a preview as executed; at most one caller wins.
+
+        With ``count_on``, the same write adds one order to that day's counter.
 
         Returns ``None`` when this call won the claim (the stored record, or
         ``preview`` itself if none is stored, now carries ``executed_at``).
@@ -162,12 +166,24 @@ class StateStore:
                 return _refusal_from_corrupt(preview, raw, executed_at)
             claimed = (stored or preview).model_copy(update={"executed_at": executed_at})
             previews[preview.preview_id] = json.loads(claimed.model_dump_json())
+            if count_on is not None:
+                _add_orders(data, count_on, 1)
             self._write(data)
             return None
 
-    def release_preview_claim(self, preview_id: str) -> None:
-        """Clear a claim (the broker definitely did not accept the order)."""
-        self._update_preview_record(preview_id, executed_at=None, deal_reference=None)
+    def release_preview_claim(self, preview_id: str, *, counted_on: str | None = None) -> None:
+        """Clear a claim (the broker definitely did not accept the order).
+
+        With ``counted_on``, the same write takes the order off that day's counter.
+        """
+        with self._locked():
+            data = self._read()
+            record = data.get("previews", {}).get(preview_id)
+            if isinstance(record, dict):
+                record.update(executed_at=None, deal_reference=None)
+            if counted_on is not None:
+                _add_orders(data, counted_on, -1)
+            self._write(data)
 
     def set_preview_deal_reference(self, preview_id: str, deal_reference: str) -> None:
         self._update_preview_record(preview_id, deal_reference=deal_reference)
@@ -187,12 +203,10 @@ class StateStore:
         counter = self._read().get("order_counter", {})
         return counter.get("count", 0) if counter.get("date") == date else 0
 
-    def increment_order_count(self, date: str) -> None:
+    def increment_order_count(self, date: str, *, by: int = 1) -> None:
         with self._locked():
             data = self._read()
-            counter = data.get("order_counter", {})
-            count = counter.get("count", 0) if counter.get("date") == date else 0
-            data["order_counter"] = {"date": date, "count": count + 1}
+            _add_orders(data, date, by)
             self._write(data)
 
     # ----- session tokens (issue #10) -----
@@ -222,6 +236,14 @@ class StateStore:
             data = self._read()
             if data.pop("session", None) is not None:
                 self._write(data)
+
+
+def _add_orders(data: dict[str, Any], date: str, by: int) -> None:
+    """Add ``by`` orders to the day's counter; nothing is taken off another day's."""
+    counter = data.get("order_counter", {})
+    count = counter.get("count", 0) if counter.get("date") == date else 0
+    if count + by >= 0:
+        data["order_counter"] = {"date": date, "count": count + by}
 
 
 def _parse_preview(raw: Any) -> PreviewResult | None:
