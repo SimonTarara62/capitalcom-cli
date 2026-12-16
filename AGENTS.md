@@ -71,8 +71,9 @@ pydantic-settings · websockets ≥12.
   prompts, and banners go to **stderr**.
 - Branch → PR → CI. CI must pass. The `required checks` job passes only when
   `test` (ruff + mypy + pytest on 3.10/3.11/3.12, Linux and Windows, and the
-  `docs/CLI.md` check), `zizmor` (workflow lint) and `build` (pinned build +
-  wheel smoke) pass. On pull requests, `dependency review` runs too.
+  `docs/CLI.md` check), `zizmor` (workflow lint), `build` (pinned build) and
+  `wheel smoke` (installs and starts the built wheel) pass. On pull requests,
+  `dependency review` runs too.
 
 ## Boundaries — IMPORTANT (this is a trading tool)
 

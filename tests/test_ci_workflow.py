@@ -24,7 +24,9 @@ RELEASE = "release.yml"
 PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}\s+#\s*v\d+(\.\d+){0,2}\S*$")
 LOCAL_WORKFLOW = re.compile(r"^\$/\.github/workflows/[\w.-]+\.yml$")
 # The two jobs that install the newest releases the open version ranges allow, on purpose.
-UNPINNED_INSTALL_JOBS = {("ci.yml", "test"), ("build.yml", "smoke")}
+UNPINNED_INSTALL_JOBS = {("ci.yml", "test"), ("ci.yml", "smoke")}
+# Installers that fetch code without a hash pin.
+UNPINNED_TOOL = re.compile(r"(?<![\w./-])(npm|npx|pipx|uvx|uv)(?=\s|$)")
 
 
 def _steps(name: str) -> list[tuple[str, dict]]:
@@ -130,6 +132,30 @@ def test_pip_installs_require_hashes_outside_the_two_jobs_that_test_open_ranges(
     assert UNPINNED_INSTALL_JOBS <= seen
 
 
+def _release_run_workflows() -> list[str]:
+    """release.yml and every workflow it calls."""
+    called = [job["uses"] for job in load(RELEASE)["jobs"].values() if "uses" in job]
+    return [RELEASE] + sorted(uses.rsplit("/", 1)[1] for uses in called)
+
+
+def test_a_release_run_installs_nothing_unpinned():
+    # Jobs of one run share their artifacts: an unpinned install in any job of a release run
+    # could overwrite the files that are released.
+    names = _release_run_workflows()
+    assert names == [RELEASE, "build.yml", "homebrew-bump.yml"]
+    for name in names:
+        for job_id, job in load(name)["jobs"].items():
+            for line in _commands(run_text(job)):
+                if "pip install" in line:
+                    assert "--require-hashes" in line, f"{name} {job_id}: {line}"
+                assert not UNPINNED_TOOL.search(line), f"{name} {job_id}: {line}"
+
+
+def test_no_workflow_continues_on_error():
+    for name in CHECKED:
+        assert "continue-on-error" not in text(name), name
+
+
 def test_jobs_with_unpinned_installs_cannot_reach_a_release():
     for name, job_id in sorted(UNPINNED_INSTALL_JOBS):
         job = load(name)["jobs"][job_id]
@@ -142,11 +168,23 @@ def test_jobs_with_unpinned_installs_cannot_reach_a_release():
 # --- ci.yml ---------------------------------------------------------------------------------
 
 CI_JOBS = load("ci.yml")["jobs"]
-REQUIRED = {"test", "zizmor", "build"}
+REQUIRED = {"test", "zizmor", "build", "smoke"}
 
 
 def test_ci_jobs():
-    assert set(CI_JOBS) == {"test", "zizmor", "dependency-review", "build", "required"}
+    assert set(CI_JOBS) == {"test", "zizmor", "dependency-review", "build", "smoke", "required"}
+
+
+def test_ci_triggers():
+    assert load("ci.yml")["on"] == {
+        "push": {"branches": ["main"]},
+        "pull_request": {"branches": ["main"]},
+    }
+
+
+def test_the_required_checks_always_run():
+    for job_id in sorted(REQUIRED):
+        assert "if" not in CI_JOBS[job_id], job_id
 
 
 def test_matrix_matches_classifiers():
@@ -171,6 +209,13 @@ def test_test_job_keeps_its_steps_and_does_not_upgrade_pip():
     ):
         assert command in run, command
     assert "--upgrade" not in run
+    names = ("Lint", "Type", "Test")
+    checks = {s["name"]: s["run"] for s in job["steps"] if s.get("name", "").startswith(names)}
+    assert checks == {
+        "Lint (ruff)": "python -m ruff check capital_cli tests",
+        "Type-check (mypy)": "python -m mypy capital_cli",
+        "Test (offline suite)": "python -m pytest -q",
+    }
 
 
 def test_required_job_gates_on_every_check():
@@ -179,6 +224,9 @@ def test_required_job_gates_on_every_check():
     assert set(job["needs"]) == REQUIRED
     assert job["if"] == "always()"
     assert "toJSON(needs)" in str(job["steps"])
+    # bash, as in the tests below: GitHub then runs the step with pipefail.
+    assert [s.get("shell") for s in job["steps"]] == ["bash"]
+    assert 'expected = {"test", "zizmor", "build", "smoke"}' in _gate_body()
 
 
 def _gate_body() -> str:
@@ -221,9 +269,11 @@ def test_required_gate_fails_when_one_check_did_not_succeed(tmp_path, job, outco
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the bash step")
-def test_required_gate_fails_when_a_check_is_missing(tmp_path):
-    result = _run_gate(tmp_path, {k: v for k, v in ALL_GREEN.items() if k != "build"})
+@pytest.mark.parametrize("job", sorted(REQUIRED))
+def test_required_gate_fails_when_a_check_is_missing(tmp_path, job):
+    result = _run_gate(tmp_path, {k: v for k, v in ALL_GREEN.items() if k != job})
     assert result.returncode != 0
+    assert job in result.stdout + result.stderr
 
 
 def test_zizmor_runs_without_a_write_scope():
@@ -269,8 +319,13 @@ def test_build_workflow_interface():
     assert set(call["inputs"]) == {"release_tag"}
     tag = call["inputs"]["release_tag"]
     assert (tag["type"], tag["default"], tag["required"]) == ("string", "", False)
-    assert set(call["outputs"]) == {"kind"}
-    assert set(_build()["jobs"]) == {"dist", "smoke"}
+    assert call["outputs"] == {
+        "kind": {
+            "description": "final or candidate when a tag is given; empty otherwise",
+            "value": "${{ jobs.dist.outputs.kind }}",
+        }
+    }
+    assert set(_build()["jobs"]) == {"dist"}
 
 
 def _step_with(job: dict, command: str) -> dict:
@@ -315,22 +370,27 @@ def test_dist_job_builds_with_the_pinned_tools():
     ]
     for step in only_with_a_tag:
         assert step["if"] == "inputs.release_tag != ''"
-    assert _step_with(job, "check-tag")["id"] == "tag"
+    tag = _step_with(job, "check-tag")
+    assert tag["id"] == "tag"
+    assert 'echo "kind=$kind" >> "$GITHUB_OUTPUT"' in _commands(tag["run"])
+    installs = [i for i, s in enumerate(job["steps"]) if "pip install" in s.get("run", "")]
+    assert job["steps"].index(tag) == installs[-1] + 1
     assert job["outputs"] == {"kind": "${{ steps.tag.outputs.kind }}"}
     notes = _step_with(job, "release_tools.py notes")
     assert '"${RELEASE_TAG#v}"' in notes["run"]
 
 
 def test_smoke_runs_the_wheel_without_the_source_tree():
-    job = _build()["jobs"]["smoke"]
+    # Only in CI, never in a release run: it installs unpinned dependencies.
+    job = CI_JOBS["smoke"]
     assert job["name"] == "wheel smoke"
-    assert job["needs"] == "dist"
+    assert job["needs"] == "build"
     assert job["timeout-minutes"] == 10
     assert job["strategy"]["matrix"]["python-version"] == ["3.10", "3.12"]
     uses = [s.get("uses", "") for s in job["steps"]]
     assert not any(u.startswith("actions/checkout@") for u in uses)
-    download = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/download-"))
-    assert download["with"]["name"] == "dist"
+    download = [s for s in job["steps"] if s.get("uses", "").startswith("actions/download-")]
+    assert [d["with"] for d in download] == [{"name": "dist", "path": "dist"}]
     run = run_text(job)
     assert '"$RUNNER_TEMP/venv/bin/capctl" --version' in run
     assert "from capital_cli.sdk import CapitalComApp, CapitalComConfig, RiskPolicy" in run
@@ -380,4 +440,6 @@ def test_dependabot_sources():
         assert update["cooldown"] == {"default-days": 7}
         assert "labels" not in update
     assert updates[("pip", "/")]["versioning-strategy"] == "increase-if-necessary"
+    # The root entry also reads the files in ci/; the uv entry owns them.
+    assert updates[("pip", "/")]["exclude-paths"] == ["ci/**"]
     assert [g["patterns"] for g in updates[("uv", "/ci")]["groups"].values()] == [["*"]]

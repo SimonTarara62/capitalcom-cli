@@ -7,6 +7,8 @@ updates:
     schedule:
       interval: "weekly"
     versioning-strategy: "increase-if-necessary"
+    # This entry also reads the .txt and .in files in ci/; the uv entry below owns them.
+    exclude-paths: ["ci/**"]
     cooldown:
       default-days: 7
   # The hash-pinned build tools in ci/: uv recompiles the "uv pip compile" files.

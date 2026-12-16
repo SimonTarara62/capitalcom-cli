@@ -136,8 +136,10 @@ immutable.
   wait.
 - **Two CI jobs install unpinned dependencies on purpose.** The `test` job and
   the `wheel smoke` job install the newest versions that the package's version
-  ranges allow, to show that the package works with them. They hold no secret
-  and no write right. The files that are released are built in a separate job.
+  ranges allow, to show that the package works with them. They run only in
+  CI, never in a release run: the jobs of one run share their artifacts, so a
+  job that installs unpinned code could replace the files that are released.
+  They hold no secret and no write right.
 
 How to check these claims for a release you downloaded: see
 [Verifying a release](#verifying-a-release).

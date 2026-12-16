@@ -12,9 +12,10 @@ name: Release
 #   if it was pressed: see Recovery in RELEASING.md.
 # - draft-release never changes a published release.
 #
-# PyPI Trusted Publishing (OIDC) is registered for this repository, workflow file release.yml,
-# environment pypi; no API token is stored. Jobs that hold a write or identity token do not
-# check out the repository: they work only on the files the build uploaded.
+# PyPI Trusted Publishing (OIDC): the trusted publisher must be registered for this repository,
+# workflow file release.yml, environment pypi (see "Repository settings" in RELEASING.md); no API
+# token is stored. Jobs that hold a write or identity token do not check out the repository:
+# they work only on the files the build uploaded.
 
 on:
   push:
@@ -111,6 +112,13 @@ jobs:
       # SHA256SUMS is always uploaded last, in its own call: a draft that has it is complete.
       - name: Create the draft, or refresh an existing draft
         run: |
+          case "$KIND" in
+            final | candidate) ;;
+            *)
+              echo "::error::unknown release kind '$KIND'"
+              exit 1
+              ;;
+          esac
           ls -l files
           others=()
           for file in files/*; do
@@ -184,13 +192,19 @@ jobs:
     steps:
       - name: Publish the draft
         run: |
-          if [ "$KIND" = final ]; then
-            gh release edit "$TAG" --draft=false --latest
-          else
-            # A candidate never becomes the latest release.
-            gh release edit "$TAG" --draft=false --latest=false
-          fi
-
+          case "$KIND" in
+            final)
+              gh release edit "$TAG" --draft=false --latest
+              ;;
+            candidate)
+              # A candidate never becomes the latest release.
+              gh release edit "$TAG" --draft=false --latest=false
+              ;;
+            *)
+              echo "::error::unknown release kind '$KIND'"
+              exit 1
+              ;;
+          esac
 
   verify:
     name: verify the published release

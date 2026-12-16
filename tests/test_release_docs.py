@@ -51,7 +51,8 @@ def test_releasing_lists_every_action_outside_github():
     assert actions, "expected at least one action outside GitHub"
     releasing = _read(RELEASING)
     for action in sorted(actions):
-        assert f"`{action}`" in releasing, f"RELEASING.md does not list `{action}`"
+        # The exact pattern to enter in the Actions policy.
+        assert f"`{action}@*`" in releasing, f"RELEASING.md does not list `{action}@*`"
 
 
 def test_releasing_holds_the_compile_command():

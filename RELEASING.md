@@ -9,8 +9,7 @@ Step by step, it:
 
 1. builds the wheel and the sdist with the hash-pinned tools in `ci/`
    (`build.yml`), checks that the tag matches the version, and writes
-   `SHA256SUMS` and the release notes; it also installs the built wheel and
-   starts it (`wheel smoke`), and a failure there stops the release;
+   `SHA256SUMS` and the release notes;
 2. signs provenance for every file in `SHA256SUMS` (`attest`);
 3. creates a draft GitHub Release with the files (`draft release`);
 4. waits for your approval in the `pypi` environment, then uploads the wheel
@@ -54,6 +53,10 @@ Releases up to 0.8.1 were made with the old workflow. They have no
    suite (`CAPCTL_E2E=1 pytest tests/e2e -m e2e -v`, demo account only). It
    does not run in CI.
 
+CI runs the tests and also installs the built wheel and starts it
+(`wheel smoke`). The release run does not repeat the tests, so tag only a
+commit whose CI is green.
+
 ## The release candidate
 
 Run a candidate first when the release flow or the packaging changed. A
@@ -63,9 +66,13 @@ Homebrew formula, so it does not exercise the `homebrew` job: that job runs for
 the first time with the first final release.
 
 1. On the release branch, set the version to `X.Y.ZrcN` in
-   `capital_cli/__init__.py` and write the changelog section of step 2. The
-   section is named after `X.Y.Z`, not after the candidate.
-2. Push the branch and wait for CI to go green.
+   `capital_cli/__init__.py` and write the changelog section (see
+   [Before the release](#before-the-release)). The section is named after
+   `X.Y.Z`, not after the candidate.
+2. Push the branch and open a **draft** pull request to `main`. CI runs only
+   on pushes to `main` and on pull requests to `main`, so a pushed branch
+   alone starts nothing. Wait for `required checks` and `dependency review` to
+   pass. Do not merge the pull request while it carries a candidate version.
 3. Tag the commit and push the tag:
 
    ```bash
@@ -89,9 +96,10 @@ If a workflow file must change, run a new candidate (`rc2` after `rc1`).
 
 ## Release
 
-7. Set the version to `X.Y.Z` (if you ran a candidate), merge the release
-   branch to `main` and wait for CI to go green.
-8. Tag the merge commit on `main` and push the tag:
+1. Set the version to `X.Y.Z` (if you ran a candidate), merge the release
+   branch to `main` and wait for CI to go green. The release run does not
+   repeat the tests.
+2. Tag the merge commit on `main` and push the tag:
 
    ```bash
    git checkout main
@@ -100,7 +108,7 @@ If a workflow file must change, run a new candidate (`rc2` after `rc1`).
    git push origin vX.Y.Z
    ```
 
-9. Approve the `pypi` deployment in the run, as for a candidate.
+3. Approve the `pypi` deployment in the run, as for a candidate.
 
 ## The approval
 
@@ -124,23 +132,23 @@ same conversation.
 
 ## After the release
 
-10. The run is green, including `verify the published release` and, for a
-    final version, `bump the Homebrew formula`.
-11. PyPI shows the version, and this prints it in a clean shell:
+1. The run is green, including `verify the published release` and, for a
+   final version, `bump the Homebrew formula`.
+2. PyPI shows the version, and this prints it in a clean shell:
 
-    ```bash
-    pipx run --spec capitalcom-cli==X.Y.Z capctl --version
-    ```
+   ```bash
+   pipx run --spec capitalcom-cli==X.Y.Z capctl --version
+   ```
 
-12. The GitHub Release is published and holds four files:
-    `capitalcom_cli-X.Y.Z-py3-none-any.whl`, `capitalcom_cli-X.Y.Z.tar.gz`,
-    `SHA256SUMS` and `provenance.sigstore.json`.
-13. For a final version, the `homebrew` job has opened a pull request in
-    `SimonTarara62/homebrew-tap`. It changes only the formula's own `url` and
-    `sha256`. If the release changed the dependencies, run
-    `brew update-python-resources capctl` in the tap and commit the new
-    resource blocks to that pull request first. Then merge it by hand: nothing
-    merges it for you.
+3. The GitHub Release is published and holds four files:
+   `capitalcom_cli-X.Y.Z-py3-none-any.whl`, `capitalcom_cli-X.Y.Z.tar.gz`,
+   `SHA256SUMS` and `provenance.sigstore.json`.
+4. For a final version, the `homebrew` job has opened a pull request in
+   `SimonTarara62/homebrew-tap`. It changes only the formula's own `url` and
+   `sha256`. If the release changed the dependencies, run
+   `brew update-python-resources capctl` in the tap and commit the new
+   resource blocks to that pull request first. Then merge it by hand: nothing
+   merges it for you.
 
 ## Recovery
 
@@ -169,15 +177,26 @@ Start from the run in Actions. What you may do depends on how far it got.
   cases apart, look at the project's page on PyPI for this version. If the
   release was already published, the draft step stops with "already
   published" instead, and nothing is changed: the release stands as it is.
+  The jobs `verify` and `homebrew` come after the draft step, so they cannot
+  finish in that run any more. Verify the release by hand with the commands in
+  [SECURITY.md](SECURITY.md#verifying-a-release), and for a final version run
+  the `Bump Homebrew formula` workflow by hand.
   1. **PyPI has no file of the version.** The version is not spent. Delete the
      draft release, then use "Re-run failed jobs": the draft step creates a new
      draft from the files of the latest build, which are the files the latest
      attest job signed, and the run continues to the approval. The attestations
      of the first build remain in the public log and belong to no release.
-  2. **PyPI has any file of the version.** The version cannot be completed.
-     Yank it on PyPI, delete the draft release, change nothing in place, and
-     release the next patch version (or the next candidate number). Of these
-     two cases, only this one spends the version number.
+  2. **PyPI has any file of the version.** When PyPI holds both files and
+     their hashes are the ones in the draft's `SHA256SUMS`, the version is
+     complete on PyPI. Publish the draft by hand
+     (`gh release edit vX.Y.Z --draft=false --latest` for a final version,
+     `--latest=false` instead of `--latest` for a candidate), verify it by hand
+     with the commands in [SECURITY.md](SECURITY.md#verifying-a-release), and
+     for a final version run the `Bump Homebrew formula` workflow by hand.
+     Only when a file is missing on PyPI or differs: yank the version on
+     PyPI, delete the draft release, change nothing in place, and release the
+     next patch version (or the next candidate number). Only this outcome
+     spends the version number.
 - **A failure before PyPI that needs a code change** means a new commit and a
   new tag. The failed tag stays where it is, and its number is not used again:
   the next attempt is the next patch version, or the next candidate number
@@ -229,8 +248,10 @@ the repository is ever moved or reset. Apply them in this order.
   changes arrive by pull request (no number of approvals is required), and the
   required checks are `required checks` and `dependency review`.
 - **Actions policy** (**after the merge**). Actions must be pinned to a full
-  commit. The allowed actions are the ones GitHub owns, plus
-  `pypa/gh-action-pypi-publish` and `zizmorcore/zizmor-action`.
+  commit. The allowed actions are the ones GitHub owns, plus the patterns
+  `pypa/gh-action-pypi-publish@*` and `zizmorcore/zizmor-action@*`. CI never
+  uses `pypa/gh-action-pypi-publish`, so a wrong entry for it would first show
+  on a tag.
 - **Immutable releases: on** (**after the merge, before the first tag**). The
   `verify` job fails without it: `gh release verify` needs the attestation
   that GitHub makes for an immutable release. Once on, the files and the tag of

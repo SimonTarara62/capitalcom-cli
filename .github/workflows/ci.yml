@@ -73,15 +73,47 @@ jobs:
     permissions:
       contents: read
 
+  # Only in CI, never in a release run: jobs of one run share their artifacts, and this job
+  # installs unpinned dependencies (the newest releases the open ranges allow). It downloads
+  # the artifact dist that build uploaded in this run.
+  smoke:
+    name: wheel smoke
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Install the wheel into a fresh environment
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install dist/*.whl
+      - name: Run it
+        run: |
+          "$RUNNER_TEMP/venv/bin/capctl" --version
+          "$RUNNER_TEMP/venv/bin/python" -c "from capital_cli.sdk import CapitalComApp, CapitalComConfig, RiskPolicy"
+
   required:
     name: required checks
     if: always()
-    needs: [test, zizmor, build]
+    needs: [test, zizmor, build, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
       - name: Every required check succeeded
+        shell: bash
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
@@ -91,7 +123,7 @@ jobs:
           import sys
 
           needs = json.loads(os.environ["NEEDS"])
-          expected = {"test", "zizmor", "build"}
+          expected = {"test", "zizmor", "build", "smoke"}
           for job in sorted(needs):
               print(f"{job}: {needs[job]['result']}")
           missing = sorted(expected - set(needs))

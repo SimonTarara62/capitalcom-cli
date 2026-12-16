@@ -40,6 +40,8 @@ def test_the_tag_comes_from_the_input_only():
 
 def test_job_rights_and_timeout():
     assert WF["permissions"] == {"contents": "read"}
+    # bash, as in the tests below: GitHub then runs every step with pipefail.
+    assert WF["defaults"] == {"run": {"shell": "bash"}}
     assert JOB["permissions"] == {}
     assert JOB["timeout-minutes"] == 30
 

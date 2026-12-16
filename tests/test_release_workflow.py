@@ -48,6 +48,47 @@ def test_job_order():
     }
 
 
+def test_only_the_homebrew_job_has_a_condition():
+    assert [job_id for job_id, job in JOBS.items() if "if" in job] == ["homebrew"]
+
+
+def test_job_environments():
+    common = {
+        "GH_TOKEN": "${{ github.token }}",
+        "GH_REPO": "${{ github.repository }}",
+        "TAG": "${{ github.ref_name }}",
+    }
+    kind = {"KIND": "${{ needs.build.outputs.kind }}"}
+    assert {job_id: job.get("env") for job_id, job in JOBS.items() if "env" in job} == {
+        "draft-release": {**common, **kind},
+        "publish-release": {**common, **kind},
+        "verify": {**common, "REPO": "${{ github.repository }}"},
+    }
+
+
+def test_every_download_names_its_artifact_and_path():
+    downloads = {
+        job_id: [
+            (s["with"]["name"], s["with"]["path"]) for s in _uses(job, "actions/download-artifact")
+        ]
+        for job_id, job in JOBS.items()
+    }
+    assert downloads == {
+        "build": [],
+        "attest": [("dist", "files"), ("release-files", "files")],
+        "draft-release": [
+            ("dist", "files"),
+            ("release-files", "files"),
+            ("attestations", "files"),
+            ("release-meta", "meta"),
+        ],
+        "publish-pypi": [("dist", "dist")],
+        "publish-release": [],
+        "verify": [],
+        "homebrew": [],
+    }
+
+
 def test_token_rights_per_job():
     rights = {job_id: job.get("permissions") for job_id, job in JOBS.items()}
     assert rights == {
@@ -76,7 +117,10 @@ def test_pypi_job_keeps_the_trusted_publisher_identity():
     job = JOBS["publish-pypi"]
     assert job["environment"]["name"] == "pypi"
     assert job["environment"]["url"] == "https://pypi.org/p/capitalcom-cli"
-    assert len(_uses(job, "pypa/gh-action-pypi-publish")) == 1
+    publish = _uses(job, "pypa/gh-action-pypi-publish")
+    assert len(publish) == 1
+    # The action's defaults: upload dist/, with PyPI attestations.
+    assert "with" not in publish[0]
     download = _uses(job, "actions/download-artifact")
     assert [(s["with"]["name"], s["with"]["path"]) for s in download] == [("dist", "dist")]
     # The trusted publisher is registered for release.yml: the job stays in this file.
@@ -106,7 +150,7 @@ def test_draft_release_is_idempotent_and_refuses_a_published_release():
     create = run.index("gh release create")
     assert all(incomplete < i < create for i in _positions(run, "--clobber"))
     assert len(_positions(run, "--clobber")) == 2
-    assert run.count("::error::") == 3
+    assert run.count("::error::") == 4
 
 
 def _positions(text: str, needle: str) -> list[int]:
@@ -163,6 +207,16 @@ def test_verify_job_is_read_only_and_runs_the_documented_commands():
         assert absent not in run, absent
 
 
+def test_verify_checks_the_sums_of_the_downloaded_release_first():
+    steps = [s for s in JOBS["verify"]["steps"] if "run" in s]
+    download = next(i for i, s in enumerate(steps) if "gh release download" in s["run"])
+    assert steps[download]["run"] == 'gh release download "$TAG" --dir "$RUNNER_TEMP/release"'
+    checks = steps[download + 1 :]
+    assert checks[0]["name"] == "Checksums"
+    assert checks[0]["run"].strip() == "sha256sum --check SHA256SUMS"
+    assert [s["working-directory"] for s in checks] == ["${{ runner.temp }}/release"] * 4
+
+
 def test_release_build_passes_only_the_tag():
     job = JOBS["build"]
     assert job["uses"] == "$/.github/workflows/build.yml"
@@ -181,14 +235,18 @@ def test_homebrew_runs_last_for_final_versions_only():
 
 
 def test_called_workflows_ask_for_no_more_than_the_caller_grants():
+    granted = {"contents": "read"}
     called = [job for job in JOBS.values() if job.get("uses", "").startswith("$/")]
     assert len(called) == 2
     for job in called:
         name = job["uses"].rsplit("/", 1)[1]
-        assert job.get("permissions", WF["permissions"]) == {"contents": "read"}, name
-        assert load(name)["permissions"] == {"contents": "read"}, name
-        for job_id, inner in load(name)["jobs"].items():
-            assert write_scopes(inner) == {}, (name, job_id)
+        assert job.get("permissions", WF["permissions"]) == granted, name
+        asked = [("workflow", load(name)["permissions"])] + [
+            (job_id, inner.get("permissions", {})) for job_id, inner in load(name)["jobs"].items()
+        ]
+        for where, permissions in asked:
+            assert isinstance(permissions, dict), (name, where)
+            assert permissions.items() <= granted.items(), (name, where, permissions)
 
 
 def test_no_other_job_sees_a_secret():
@@ -380,6 +438,18 @@ def test_draft_step_fails_on_an_unexpected_gh_error(tmp_path):
     result, calls = _run_draft(tmp_path, "error")
     assert result.returncode != 0
     assert _writes(calls) == []
+
+
+@windows
+@pytest.mark.parametrize("kind", ["", "rc"])
+@pytest.mark.parametrize(
+    ("job_id", "name"), [("draft-release", DRAFT_STEP), ("publish-release", PUBLISH_STEP)]
+)
+def test_an_unknown_kind_stops_the_step_before_any_gh_call(tmp_path, job_id, name, kind):
+    result, calls = _run_step(tmp_path, _step_body(job_id, name), kind=kind)
+    assert result.returncode == 1
+    assert f"::error::unknown release kind '{kind}'" in result.stdout
+    assert calls == []
 
 
 @windows
