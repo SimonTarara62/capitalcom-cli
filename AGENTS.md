@@ -69,10 +69,10 @@ pydantic-settings · websockets ≥12.
 - Keep `cli/` thin; put logic and **all** risk validation in `core/`.
 - Every command supports `--json`. Data goes to **stdout**; logs, errors, notes,
   prompts, and banners go to **stderr**.
-- Branch → PR → CI. CI must pass: the `test` jobs (ruff + mypy + pytest on
-  3.10/3.11/3.12, Linux and Windows, and the `docs/CLI.md` check), `zizmor`
-  (workflow lint), `build` (pinned build + wheel smoke), and on pull requests
-  `dependency review`. The `required checks` job sums them up.
+- Branch → PR → CI. CI must pass. The `required checks` job passes only when
+  `test` (ruff + mypy + pytest on 3.10/3.11/3.12, Linux and Windows, and the
+  `docs/CLI.md` check), `zizmor` (workflow lint) and `build` (pinned build +
+  wheel smoke) pass. On pull requests, `dependency review` runs too.
 
 ## Boundaries — IMPORTANT (this is a trading tool)
 
@@ -94,8 +94,9 @@ pydantic-settings · websockets ≥12.
   See [docs/scripting.md](docs/scripting.md#safe-retries--ambiguous-confirmations).
 - Do not weaken the risk engine (`core/risk.py`) or the trade-size validation to
   make a test pass.
-- **Agents never push a version tag, approve the `pypi` deployment, or publish
-  a release.** Releasing is the maintainer's job; see [RELEASING.md](RELEASING.md).
+- **Agents never approve the `pypi` deployment.** They push a version tag or
+  publish a release only on the maintainer's explicit go-ahead for that tag,
+  given in the same conversation. See [RELEASING.md](RELEASING.md).
 
 ## Related interfaces
 

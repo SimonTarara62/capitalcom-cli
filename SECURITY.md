@@ -120,15 +120,17 @@ immutable.
   `provenance.sigstore.json` are not attested.
 - **PyPI gets the files through Trusted Publishing.** The workflow uses no
   upload token. The publisher is registered for this repository's
-  `release.yml` workflow.
-  PyPI attaches its own attestation to the wheel and the source distribution;
-  it is shown under "Verified details" on the project's PyPI page.
-- **The upload to PyPI waits for the maintainer's approval** in the `pypi`
-  environment, and **a published release is immutable**: its files and its
-  tag are fixed after publication, its title and notes stay editable. Both
-  rest on repository settings that must be in place before the first release
-  with this workflow; [RELEASING.md](RELEASING.md#repository-settings) lists the
-  settings and when each is applied.
+  `release.yml` workflow. PyPI attaches its own attestation to the wheel and
+  the source distribution; it is shown under "Verified details" on the
+  project's PyPI page.
+- **Once the settings in [RELEASING.md](RELEASING.md#repository-settings) are
+  applied, the upload to PyPI waits for the maintainer's approval** in the
+  `pypi` environment. The approval is enforced only when both hold: the `pypi`
+  environment has a required reviewer, and the trusted publisher on pypi.org
+  accepts only the environment `pypi`.
+- **Once immutable releases are turned on, a published release is
+  immutable**: its files and its tag are fixed after publication, its title
+  and notes stay editable. RELEASING.md says when this setting is applied.
 - **Dependency updates wait.** Dependabot proposes updates weekly and waits
   7 days after a new release before it proposes it. Security updates do not
   wait.
@@ -149,7 +151,10 @@ How to check these claims for a release you downloaded: see
   repository is enough to publish a GitHub release whose files pass the checks
   of [Verifying a release](#verifying-a-release): the release workflow that
   runs is the one at the tagged commit. Only the upload to PyPI waits for the
-  maintainer's approval. Someone with admin rights on the repository can also
+  maintainer's approval, and only while the trusted publisher accepts only the
+  environment `pypi`: while it accepts any environment, a tag whose commit
+  carries a changed `release.yml` without `environment: pypi` uploads with no
+  approval. Someone with admin rights on the repository can also
   change the settings that these controls rest on.
 - The token that opens the Homebrew pull request is a repository secret. A
   workflow on any branch of this repository can be written to read it. It is
@@ -163,15 +168,15 @@ How to check these claims for a release you downloaded: see
   not the image's bytes.
 - The package declares open version ranges for its dependencies. An install
   (`pip install capitalcom-cli`, `pipx` or `uv tool`) resolves the newest
-  dependencies that those ranges allow. The provenance covers the package's own files, not its
-  dependencies.
+  dependencies that those ranges allow. The provenance covers the package's
+  own files, not its dependencies.
 - Provenance is not an audit. It shows where a file came from, not that the
   code is safe.
 
 ## Verifying a release
 
 This applies to releases from the first version after 0.8.1. A release is
-checked by the same commands that the release workflow runs on it after
+checked by the same checks that the release workflow runs on it after
 publishing (its `verify` job).
 
 What a release holds (`X.Y.Z` is the version):

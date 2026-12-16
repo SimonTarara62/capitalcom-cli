@@ -9,7 +9,8 @@ Step by step, it:
 
 1. builds the wheel and the sdist with the hash-pinned tools in `ci/`
    (`build.yml`), checks that the tag matches the version, and writes
-   `SHA256SUMS` and the release notes;
+   `SHA256SUMS` and the release notes; it also installs the built wheel and
+   starts it (`wheel smoke`), and a failure there stops the release;
 2. signs provenance for every file in `SHA256SUMS` (`attest`);
 3. creates a draft GitHub Release with the files (`draft release`);
 4. waits for your approval in the `pypi` environment, then uploads the wheel
@@ -116,8 +117,10 @@ delete the draft release; the tag stays and cannot be moved, so no other
 commit can ever be released under this number.
 
 The approval protects only while no tool approves on its own. Anyone, or any
-tool, that holds your GitHub login can approve the deployment. Do not let an
-agent or a script approve it, push a version tag, or publish a release.
+tool, that holds your GitHub login can approve the deployment. An agent or a
+script never approves the `pypi` deployment. It pushes a version tag or
+publishes a release only on your explicit go-ahead for that tag, given in the
+same conversation.
 
 ## After the release
 
@@ -147,16 +150,25 @@ Start from the run in Actions. What you may do depends on how far it got.
   builds nothing: it reuses the files of this run's latest build. As long as
   "Re-run all jobs" was never used, those are the files in the draft and, once
   PyPI has accepted them, the files PyPI holds. "Re-run all jobs" builds the
-  files again, and the new files differ in their bytes.
+  files again, and the new files differ in their bytes. GitHub allows a re-run
+  only up to 30 days after the run started.
 - **Every re-run of the PyPI job asks for the approval again** in the `pypi`
   environment.
+- **`publish to PyPI` failed after one of the two files went up.** Use
+  "Re-run failed jobs". It sends the same two files again: PyPI answers OK for
+  a file it already holds with the same name and the same bytes, and takes the
+  other one. Do not use "Re-run all jobs" at this point: the rebuilt files
+  differ in their bytes, PyPI refuses a file name it already holds with other
+  bytes, and that is what spends the version (case 2 below).
 - **After "Re-run all jobs", the draft step stops** with "The files built in
   this attempt differ from the files already in the draft". The workflow never
   replaces a complete draft (one that holds `SHA256SUMS`) with different files,
   and the draft is not changed. What is left: the tag, which cannot be moved;
   the draft release with the original files; and, if an earlier attempt got as
   far as PyPI, some or all of the files of the version on PyPI. To tell the two
-  cases apart, look at the project's page on PyPI for this version.
+  cases apart, look at the project's page on PyPI for this version. If the
+  release was already published, the draft step stops with "already
+  published" instead, and nothing is changed: the release stands as it is.
   1. **PyPI has no file of the version.** The version is not spent. Delete the
      draft release, then use "Re-run failed jobs": the draft step creates a new
      draft from the files of the latest build, which are the files the latest
@@ -164,8 +176,8 @@ Start from the run in Actions. What you may do depends on how far it got.
      of the first build remain in the public log and belong to no release.
   2. **PyPI has any file of the version.** The version cannot be completed.
      Yank it on PyPI, delete the draft release, change nothing in place, and
-     release the next patch version (or the next candidate number). Only in
-     this case is the version number spent.
+     release the next patch version (or the next candidate number). Of these
+     two cases, only this one spends the version number.
 - **A failure before PyPI that needs a code change** means a new commit and a
   new tag. The failed tag stays where it is, and its number is not used again:
   the next attempt is the next patch version, or the next candidate number
@@ -173,10 +185,10 @@ Start from the run in Actions. What you may do depends on how far it got.
   there is one.
 - **A failed `homebrew` job does not affect the release.** PyPI and the GitHub
   Release are already published and verified by then. If the tap token has
-  expired, the job fails: renew `HOMEBREW_TAP_TOKEN` first. Then use "Re-run failed
-  jobs", or run the `Bump Homebrew formula` workflow by hand ("Run workflow" in
-  Actions) with the tag `vX.Y.Z`. If the formula is already at that version,
-  it does nothing.
+  expired, the job fails: renew `HOMEBREW_TAP_TOKEN` first. Then use "Re-run
+  failed jobs", or run the `Bump Homebrew formula` workflow by hand ("Run
+  workflow" in Actions) with the tag `vX.Y.Z`. If the formula is already at
+  that version, it does nothing.
 - **A published file that turns out to be broken** is never replaced. Publish a
   new patch version. Once immutable releases are on (see below), the files and
   the tag of a published release cannot be changed; only its title and notes
@@ -202,40 +214,39 @@ The date comes from the environment, so it does not land in the header of the
 
 ## Repository settings
 
-This list is the intended state. Some items are not applied yet; each says
-when it is applied. Re-create them from this list if the repository is ever
-moved or reset. Apply them in this order.
+This list is the intended state. Each item says when it is applied; check the
+repository's settings for the current state. Re-create them from this list if
+the repository is ever moved or reset. Apply them in this order.
 
 - **Environment `pypi`** (**before the merge** of the pull request that
   introduced this flow, and in any case **before the first tag**: GitHub
   creates a missing environment on the first run, without protection). A
   required reviewer (the maintainer) and a deployment rule that accepts only
   `v*` tags. This is the approval step before PyPI.
-- **Rule set `release tags`** (applied). Applies to tags that match `v*`. A
-  pushed tag cannot be updated or deleted.
-- **Rule set `main`.** Applied today: no force pushes and no deletion.
-  **After the merge**: changes arrive by pull request (no number of approvals
-  is required), and the required checks are `required checks` and
-  `dependency review`.
+- **Rule set `release tags`.** Applies to tags that match `v*`. A pushed tag
+  cannot be updated or deleted.
+- **Rule set `main`.** No force pushes and no deletion. **After the merge**:
+  changes arrive by pull request (no number of approvals is required), and the
+  required checks are `required checks` and `dependency review`.
 - **Actions policy** (**after the merge**). Actions must be pinned to a full
   commit. The allowed actions are the ones GitHub owns, plus
-  `pypa/gh-action-pypi-publish` and `zizmorcore/zizmor-action`. Today every
-  action is allowed.
+  `pypa/gh-action-pypi-publish` and `zizmorcore/zizmor-action`.
 - **Immutable releases: on** (**after the merge, before the first tag**). The
   `verify` job fails without it: `gh release verify` needs the attestation
   that GitHub makes for an immutable release. Once on, the files and the tag of
-  a published release cannot be changed. Its title and notes can. Today it is
-  off.
+  a published release cannot be changed. Its title and notes can.
 - **PyPI trusted publisher** (on pypi.org; **after the merge**). Registered for
-  this repository and the workflow file `release.yml`; today with no
-  environment. After the merge, restrict it to the environment `pypi`. Do not
-  do this earlier: until the workflow with `environment: pypi` is on `main`,
-  restricting it breaks publishing. Do not rename the workflow file or the
-  environment afterwards.
+  this repository and the workflow file `release.yml`, and restricted to the
+  environment `pypi`. This restriction is what makes the approval binding:
+  while the publisher accepts any environment, a tag whose commit carries a
+  changed `release.yml` without `environment: pypi` uploads to PyPI with no
+  approval. Do not restrict it earlier: until the workflow with
+  `environment: pypi` is on `main`, restricting it breaks publishing. Do not
+  rename the workflow file or the environment afterwards.
 - **Tap token** (check before the first final release, and each time it is
-  renewed). The repository secret `HOMEBREW_TAP_TOKEN` is a fine-grained token,
-  limited to `SimonTarara62/homebrew-tap`, with an expiry date. It needs the
-  rights to push a branch and open a pull request there.
+  renewed). The repository secret `HOMEBREW_TAP_TOKEN` must be a fine-grained
+  token, limited to `SimonTarara62/homebrew-tap`, with an expiry date, and
+  with the rights to push a branch and open a pull request there.
 
 After these, run a release candidate, then a final release.
 
@@ -248,7 +259,9 @@ that concern the maintainer most:
 - Anyone, or any tool, that holds your GitHub login can approve the `pypi`
   deployment.
 - A credential that can push a tag and a workflow change can publish a GitHub
-  release that passes the checks. Only PyPI waits for the approval.
+  release that passes the checks. Only PyPI waits for the approval, and only
+  while the `pypi` environment has a required reviewer and the trusted
+  publisher accepts only the environment `pypi`.
 - `HOMEBREW_TAP_TOKEN` is a repository secret. A workflow on any branch of this
   repository can be written to read it, so keep its rights small and its
   expiry short.
