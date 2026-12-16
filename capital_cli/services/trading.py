@@ -252,6 +252,7 @@ class TradingService:
         await sm.ensure_logged_in()
         account = sm.account_id
         risk.validate_execution_guards(confirm=confirm, preview_id=preview_id, account_id=account)
+        account = risk.get_preview(preview_id).account_id or account
         _require_preview_kind(risk, preview_id, working_order=False)
         # Enforce the max-open-positions safety limit (engine makes no HTTP calls).
         open_positions = (await client.get("/positions")).json().get("positions", [])
@@ -290,6 +291,7 @@ class TradingService:
         await sm.ensure_logged_in()
         account = sm.account_id
         risk.validate_execution_guards(confirm=confirm, preview_id=preview_id, account_id=account)
+        account = risk.get_preview(preview_id).account_id or account
         _require_preview_kind(risk, preview_id, working_order=True)
         normalized = risk.get_preview(preview_id).normalized_request
         body = build_broker_request(normalized, include_order_fields=True)

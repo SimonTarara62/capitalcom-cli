@@ -105,10 +105,11 @@ Error code `PREVIEW_ACCOUNT_MISMATCH`. Switch back to account A, or create a new
 preview on the account you are using.
 
 ### "This request was made for account A, but the active account is now B"
-Error code `PREVIEW_ACCOUNT_MISMATCH`. The account was switched while an order,
-close, cancel or amend was being prepared, so it was not sent. This happens in
-programs that use the SDK and do both at once. Switch back to account A and repeat
-the request; a preview can still be executed.
+Error code `PREVIEW_ACCOUNT_MISMATCH`. The account was switched while a request that
+changes something (an order, close, cancel or amend, for example) was being
+prepared, so the broker did not process it. This happens in programs that use the
+SDK and do both at once. Switch back to account A and repeat the request; a preview
+can still be executed.
 
 ### Exit 2: "Preview ... is a working-order preview. Execute it as a working order."
 Error code `INVALID_REQUEST`. The preview was made with `trade preview-order`;

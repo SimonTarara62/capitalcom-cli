@@ -12,14 +12,28 @@ from .errors import (
     CapitalCLIError,
     ErrorCode,
     RateLimitedError,
+    RateLimitError,
     SessionError,
     UpstreamError,
 )
 from .http_client import get_client
 from .models import SessionStatus, SessionTokens
 from .state import get_state_store
+from .utils import PerLoop
 
 logger = logging.getLogger(__name__)
+
+_LONG_AGO = datetime.fromtimestamp(0, timezone.utc)
+# "Log in whatever the session is": no request was rejected with any tokens.
+_NO_REQUEST = SessionTokens(cst="", x_security_token="")
+
+
+def _switch_refused(exc: BaseException) -> bool:
+    """True when a failed account switch certainly left the session on its account."""
+    if isinstance(exc, SessionError | RateLimitError):
+        return True
+    status = exc.details.get("status_code") if isinstance(exc, UpstreamError) else None
+    return isinstance(status, int) and 400 <= status <= 499
 
 
 class SessionManager:
@@ -44,15 +58,17 @@ class SessionManager:
         # The account explicitly chosen via switch_account() / login(account_id=...);
         # re-applied after every re-login until logout().
         self.selected_account_id: str | None = None
-        # Held while a login or an account switch is in flight.
-        self._login_lock = asyncio.Lock()
-        # Serialises re-logins so requests that fail together share one new session.
-        self._relogin_lock = asyncio.Lock()
+        self._login_locks = PerLoop(asyncio.Lock)
         # Called after the broker switched the active account (see _switch).
         self._account_switch_listeners: list[Callable[[], Awaitable[None]]] = []
         self._state = get_state_store()
         if self.config.cap_persist_session:
             self._restore_session()
+
+    @property
+    def _login_lock(self) -> asyncio.Lock:
+        """Held while a login or an account switch is in flight."""
+        return self._login_locks.get()
 
     def _active_account(self) -> str | None:
         return self.account_id
@@ -83,17 +99,28 @@ class SessionManager:
             self._state.clear_session()
             return
 
-    def _persist_session(self) -> None:
+    def _persist_session(self, *, usable: bool = True) -> None:
+        """Save the session; not ``usable`` saves it as expired.
+
+        Another process then logs in again instead of using it, and still takes over
+        the remembered account.
+        """
         if not (self.config.cap_persist_session and self.tokens):
             return
+        last_used_at = self.tokens.last_used_at if usable else _LONG_AGO
         self._state.save_session(
             env=self.config.cap_env.value,
             cst=self.tokens.cst,
             x_security_token=self.tokens.x_security_token,
-            last_used_at=self.tokens.last_used_at.isoformat(),
+            last_used_at=last_used_at.isoformat(),
             account_id=self.account_id,
             selected_account_id=self.selected_account_id,
         )
+
+    def _forget_tokens(self) -> None:
+        """Stop using a session whose account is not certain; the next call logs in again."""
+        self.tokens = None
+        self.client.session_tokens = None
 
     async def wait_until_settled(self) -> None:
         """Wait until no login and no account switch is in flight.
@@ -110,14 +137,14 @@ class SessionManager:
         self,
         *,
         keep_account: bool = False,
-        failed_tokens: SessionTokens | None = None,
+        failed_tokens: SessionTokens | None = _NO_REQUEST,
         account: str | None = None,
     ) -> None:
         """Re-login callback used by the HTTP client on auth expiry.
 
-        ``failed_tokens`` are the tokens the rejected request was sent with: when
-        the session has been renewed since (another request failed first), no
-        further login is made.
+        ``failed_tokens`` are the tokens the rejected request was sent with (``None``
+        when there was no session): when the session has been renewed since (another
+        request failed first), no further login is made.
 
         With ``keep_account`` (used before a request that changes something is
         sent again) the session must be on ``account`` — the account that was
@@ -126,61 +153,67 @@ class SessionManager:
         read back from the broker; if that cannot be done or confirmed this
         raises ``AUTH_FAILED`` and nothing is retried.
         """
-        async with self._relogin_lock:
-            if not keep_account:
-                await self._renew(failed_tokens)
-                return
+        if not keep_account:
+            await self._renew(failed_tokens)
+            return
 
-            expected = account if account is not None else self.account_id
-            if expected is None:
-                raise SessionError(
-                    "Authentication failed: the session has ended and the active account is "
-                    "not known, so the request was not sent again. Log in and repeat it.",
-                    code=ErrorCode.AUTH_FAILED,
-                )
-            try:
-                await self._renew(failed_tokens, account=expected)
-                if self.account_id != expected:
-                    # Another request renewed the session, or the account was switched
-                    # meanwhile: do not undo that.
-                    raise AccountChangedError(expected, self.account_id)
-                # No re-login from inside this check: a 401 here means "not confirmed".
-                response = await self.client.request("GET", "/session", retry_on_auth_error=False)
-                data = response.json() if response.text else {}
-                active = data.get("accountId") if isinstance(data, dict) else None
-            except (RateLimitedError, AccountChangedError):
-                raise  # these keep their own error code
-            except Exception as e:  # noqa: BLE001 - any failure means "do not retry"
-                reason = e.message if isinstance(e, CapitalCLIError) else str(e)
-                raise SessionError(
-                    f"Authentication failed: the session has ended and could not be renewed "
-                    f"on account {expected} ({reason}). The request was not sent again.",
-                    code=ErrorCode.AUTH_FAILED,
-                    details=dict(e.details) if isinstance(e, CapitalCLIError) else None,
-                ) from e
-            if self.account_id != expected:  # switched while the answer was on its way
+        expected = account if account is not None else self.account_id
+        if expected is None:
+            raise SessionError(
+                "Authentication failed: the session has ended and the active account is "
+                "not known, so the request was not sent again. Log in and repeat it.",
+                code=ErrorCode.AUTH_FAILED,
+            )
+        try:
+            await self._renew(failed_tokens, account=expected)
+            if self.account_id != expected:
+                # Another request renewed the session, or the account was switched
+                # meanwhile: do not undo that.
                 raise AccountChangedError(expected, self.account_id)
-            if active != expected:
-                if isinstance(active, str) and active:
-                    self.account_id = active
-                    self._persist_session()
-                raise SessionError(
-                    f"Authentication failed: the session was renewed, but the broker reports "
-                    f"account {active} as active instead of account {expected}. "
-                    "The request was not sent again.",
-                    code=ErrorCode.AUTH_FAILED,
-                )
+            # No re-login from inside this check: a 401 here means "not confirmed".
+            response = await self.client.request("GET", "/session", retry_on_auth_error=False)
+            data = response.json() if response.text else {}
+            active = data.get("accountId") if isinstance(data, dict) else None
+        except (RateLimitedError, AccountChangedError):
+            raise  # these keep their own error code
+        except Exception as e:  # noqa: BLE001 - any failure means "do not retry"
+            reason = e.message if isinstance(e, CapitalCLIError) else str(e)
+            raise SessionError(
+                f"Authentication failed: the session has ended and could not be renewed "
+                f"on account {expected} ({reason}). The request was not sent again.",
+                code=ErrorCode.AUTH_FAILED,
+                details=dict(e.details) if isinstance(e, CapitalCLIError) else None,
+            ) from e
+        if self.account_id != expected:  # switched while the answer was on its way
+            raise AccountChangedError(expected, self.account_id)
+        if active != expected:
+            try:
+                self._persist_session(usable=False)
+            finally:
+                self._forget_tokens()
+            raise SessionError(
+                f"Authentication failed: the session was renewed, but the broker reports "
+                f"account {active} as active instead of account {expected}. "
+                "The request was not sent again.",
+                code=ErrorCode.AUTH_FAILED,
+            )
 
     async def _renew(
         self, failed_tokens: SessionTokens | None, *, account: str | None = None
     ) -> None:
-        """Start a new session (on ``account``) unless ``failed_tokens`` were replaced already."""
+        """Start a new session unless there is a newer one than ``failed_tokens``.
+
+        With ``account`` the new session ends on it. If another account is active by now
+        (a switch or a logout meanwhile), nothing is done; the caller has to check.
+        """
         async with self._login_lock:
             if (
-                failed_tokens is not None
-                and self.tokens is not None
-                and self.tokens.cst != failed_tokens.cst
+                self.tokens is not None
+                and failed_tokens is not _NO_REQUEST
+                and (failed_tokens is None or self.tokens.cst != failed_tokens.cst)
             ):
+                return
+            if account is not None and account != self.account_id:
                 return
             _, switched = await self._login_locked(keep_account_id=account)
         if switched:
@@ -278,10 +311,9 @@ class SessionManager:
             logger.info(f"Login successful, account: {self.account_id}")
             return response_data, switched
 
-        except Exception as e:
-            logger.error(f"Login failed: {e}")
-            self.tokens = None
-            self.client.session_tokens = None
+        except BaseException as e:  # also a cancelled login: it may not be on its account yet
+            logger.error(f"Login failed: {str(e) or type(e).__name__}")
+            self._forget_tokens()
             raise
 
     def add_account_switch_listener(self, listener: Callable[[], Awaitable[None]]) -> None:
@@ -320,13 +352,19 @@ class SessionManager:
 
         The account is recorded as the selection only if ``remember``. Returns the
         broker's answer and whether the account changed. The client sends this once
-        every order, close, cancel or amend on its way has been answered.
+        every request that changes something and is on its way has been answered.
+
+        If it fails without a clear refusal (timeout, dropped connection, 5xx,
+        cancellation), the broker may have switched, so the session is not used again.
         """
         if not self.tokens:
             raise SessionError("Not logged in", code="SESSION_NOT_INITIALIZED")
 
         logger.info(f"Switching to account: {account_id}")
 
+        # In case this process ends before the answer: no other one may take the session
+        # for one that is still on the old account.
+        self._persist_session(usable=False)
         switched = True
         try:
             response = await self.client.put(
@@ -334,10 +372,14 @@ class SessionManager:
                 json={"accountId": account_id},
             )
             result: dict[str, Any] = response.json()
-        except UpstreamError as e:
+        except BaseException as e:
             switched = False
             # The broker refuses a switch to the account that is already active.
-            if "error.not-different.accountId" not in e.message:
+            if not isinstance(e, UpstreamError) or "error.not-different.accountId" not in e.message:
+                if _switch_refused(e):
+                    self._persist_session()
+                else:
+                    self._forget_tokens()
                 raise
             logger.debug(f"Account {account_id} is already active")
             result = {}
@@ -421,6 +463,10 @@ class SessionManager:
             logger.info("Forced re-login")
             await self.login(force=True)
             return
+
+        if self.tokens and self.account_id is None:
+            # The first login may still be selecting its account.
+            await self.wait_until_settled()
 
         if not self.tokens:
             logger.info("No session, logging in")

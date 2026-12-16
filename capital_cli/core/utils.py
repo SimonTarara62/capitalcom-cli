@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import Any, Generic, TypeVar
 
 import httpx
 
@@ -95,3 +95,22 @@ def parse_int_safe(value: Any, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+class PerLoop(Generic[T]):
+    """One value per event loop, made on first use.
+
+    An ``asyncio`` lock or event belongs to the loop it was first waited on in, while a
+    program may call ``asyncio.run()`` several times with the same client and session.
+    """
+
+    def __init__(self, make: Callable[[], T]) -> None:
+        self._make = make
+        self._values: dict[asyncio.AbstractEventLoop, T] = {}
+
+    def get(self) -> T:
+        loop = asyncio.get_running_loop()
+        if loop not in self._values:
+            self._values = {k: v for k, v in self._values.items() if not k.is_closed()}
+            self._values[loop] = self._make()
+        return self._values[loop]

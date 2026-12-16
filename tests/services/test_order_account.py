@@ -11,6 +11,7 @@ import asyncio
 import json
 from typing import Any
 
+import httpx
 import pytest
 
 from capital_cli.core import session as session_mod
@@ -21,10 +22,12 @@ from tests.test_session_relogin import _Http
 
 ORDER = ("POST", "/positions")
 POSITIONS = ("GET", "/positions")
+ORDERS = ("GET", "/workingorders")
 CONFIRM = ("GET", "/confirms/ref")
 CLOSE = ("DELETE", "/positions/D1")
 POSITION = ("GET", "/positions/D1")
 AMEND = ("PUT", "/positions/D1")
+AMEND_ORDER = ("PUT", "/workingorders/D1")
 LOGIN = ("POST", "/session")
 SWITCH = ("PUT", "/session")
 
@@ -38,6 +41,7 @@ class _Hold:
         self.handled = asyncio.Event()
         self.answer = asyncio.Event()
         self.answer.set()  # clear it to hold the answer back as well
+        self.outcome: Exception | _Http | None = None  # replaces the broker's answer
 
 
 class _Broker:
@@ -69,7 +73,9 @@ class _Broker:
         if hold is not None:
             hold.handled.set()
             await hold.answer.wait()
-        return response
+            if isinstance(hold.outcome, Exception):
+                raise hold.outcome
+        return (hold and hold.outcome) or response
 
     def _handle(self, call: tuple[str, str], json: Any, cst: str | None) -> _Http:
         method, url = call
@@ -88,12 +94,17 @@ class _Broker:
                 return _Http(400, {"errorCode": "error.not-different.accountId"})
             self.sessions[cst] = json["accountId"]
             return _Http(200, {})
+        if call == ("DELETE", "/session"):
+            del self.sessions[cst]
+            return _Http(200, {})
         if call == ("GET", "/session"):
             return _Http(200, {"accountId": self.sessions[cst]})
         if call == POSITIONS:
             return _Http(200, {"positions": []})
         if call == POSITION:
             return _Http(200, {"position": {"dealId": "D1", "direction": "BUY", "size": 1}})
+        if call == ORDERS:
+            return _Http(200, {"workingOrders": [{"workingOrderData": {"dealId": "D1"}}]})
         if call == CONFIRM:
             return _Http(200, {"dealStatus": "ACCEPTED"})
         if method != "GET":
@@ -107,12 +118,12 @@ class _Setup:
         self.manager, self.client, self.broker = manager, client, broker
         self.risk, self.trading, self.audit_file = risk, trading, audit_file
 
-    def preview(self) -> str:
+    def preview(self, account: str = "B", **order: Any) -> str:
         preview = PreviewResult(
-            normalized_request={"epic": "GOLD", "direction": "BUY", "size": 1.0},
+            normalized_request={"epic": "GOLD", "direction": "BUY", "size": 1.0, **order},
             checks=[],
             all_checks_passed=True,
-            account_id="B",
+            account_id=account,
         )
         self.risk.state.save_preview(preview)
         return preview.preview_id
@@ -120,10 +131,14 @@ class _Setup:
     def execute(self, preview_id: str, *, wait: bool = False):
         return self.trading.execute_position(preview_id, confirm=True, wait=wait)
 
+    def broker_account(self) -> str:
+        """The account the current session is on at the broker."""
+        return self.broker.sessions[self.client.session_tokens.cst]
+
 
 @pytest.fixture
-async def on_b(monkeypatch, tmp_path):
-    """Logged in, account B selected; trading is on for this in-memory config only."""
+def setup(monkeypatch, tmp_path):
+    """Not logged in; trading is on for this in-memory config only."""
     from capital_cli.core.config import get_config
     from capital_cli.core.http_client import get_client
     from capital_cli.core.rate_limit import reset_rate_limiter
@@ -149,12 +164,18 @@ async def on_b(monkeypatch, tmp_path):
     for name in ("acquire_global", "acquire_trading", "acquire_session"):
         monkeypatch.setattr(client.rate_limiter, name, unlimited)
     manager = session_mod.get_session_manager()
-    await manager.login()
-    await manager.switch_account("B")
-    broker.calls.clear()
     yield _Setup(manager, client, broker, get_risk_engine(), TradingService(), audit_file)
     session_mod.reset_session_manager()
     reset_risk_engine()
+
+
+@pytest.fixture
+async def on_b(setup):
+    """Logged in, account B selected."""
+    await setup.manager.login()
+    await setup.manager.switch_account("B")
+    setup.broker.calls.clear()
+    return setup
 
 
 async def _idle() -> None:
@@ -281,17 +302,21 @@ async def test_switch_during_the_check_before_a_repeat_refuses_the_repeat(on_b):
     assert on_b.broker.done == []
 
 
-async def test_amend_is_refused_when_the_account_changed_after_the_read(on_b):
-    reading = on_b.broker.hold(POSITION)
+@pytest.mark.parametrize(
+    "method, read, sent",
+    [("amend_position", POSITION, AMEND), ("amend_order", ORDERS, AMEND_ORDER)],
+)
+async def test_amend_is_refused_when_the_account_changed_after_the_read(on_b, method, read, sent):
+    reading = on_b.broker.hold(read)
     amend = asyncio.create_task(
-        on_b.trading.amend_position("D1", body={"stopLevel": 1.0}, confirm=True, wait=False)
+        getattr(on_b.trading, method)("D1", body={"stopLevel": 1.0}, confirm=True, wait=False)
     )
     await reading.arrived.wait()
     await on_b.manager.switch_account("A")
     reading.release.set()
 
     _assert_refused((await _finish(amend))[0])
-    assert AMEND not in on_b.broker.calls
+    assert sent not in on_b.broker.calls
 
 
 async def test_close_made_during_a_switch_is_refused(on_b):
@@ -333,7 +358,7 @@ async def test_explicit_switch_waits_for_a_login(on_b):
     await _finish(login, switch)
 
     assert on_b.manager.account_id == "A"
-    assert on_b.broker.sessions[on_b.client.session_tokens.cst] == "A"
+    assert on_b.broker_account() == "A"
 
 
 async def test_listener_may_use_the_session_after_a_switch(on_b):
@@ -375,7 +400,7 @@ async def test_switch_during_a_relogin_is_not_undone(on_b):
     await _finish(order, switch)
 
     assert on_b.manager.account_id == "C"
-    assert on_b.broker.sessions[on_b.client.session_tokens.cst] == "C"
+    assert on_b.broker_account() == "C"
     assert {account for *_, account in on_b.broker.done} <= {"B"}
 
 
@@ -401,16 +426,18 @@ async def test_late_answer_about_the_account_does_not_replace_a_newer_one(on_b):
 async def test_selecting_the_remembered_account_does_not_undo_a_switch(on_b):
     # As after a start with a cached login: B is remembered, another account is active.
     await on_b.manager._switch("A", remember=False)
+    on_b.broker.calls.clear()
     switching = on_b.broker.hold(SWITCH)
     switch = asyncio.create_task(on_b.manager.switch_account("C"))
     await switching.arrived.wait()
     read = asyncio.create_task(on_b.trading.list_positions())  # selects B if still remembered
     await _idle()
+    assert on_b.broker.calls == [SWITCH]
     switching.release.set()
     await _finish(switch, read)
 
     assert on_b.manager.account_id == "C"
-    assert on_b.broker.sessions[on_b.client.session_tokens.cst] == "C"
+    assert on_b.broker_account() == "C"
 
 
 async def test_order_made_before_a_logout_is_refused(on_b):
@@ -435,3 +462,297 @@ async def test_client_without_a_session_manager_does_not_compare_accounts(on_b, 
     monkeypatch.setattr(on_b.client, "_active_account", None)
     await on_b.client.post("/positions", json={"epic": "GOLD"}, account="B")
     assert on_b.broker.done == [(*ORDER, "B")]
+
+
+# --- when the account of a session is not certain, the session is not used any more ---
+
+
+def _assert_next_order_is_on_b(setup, result: dict[str, Any]) -> None:
+    assert result["active_account_id"] == "B"
+    assert setup.broker.done[-1][-1] == "B"
+    assert setup.broker_account() == setup.manager.account_id == "B"
+
+
+@pytest.mark.parametrize("sent", [True, False], ids=["switch_sent", "switch_waiting"])
+async def test_cancelled_login_does_not_leave_a_session_on_the_default_account(on_b, sent):
+    if sent:
+        selecting = on_b.broker.hold(SWITCH)
+        login = asyncio.create_task(on_b.manager.login(force=True))
+        await selecting.arrived.wait()
+    else:
+        sending = on_b.broker.hold(CLOSE)
+        close = asyncio.create_task(on_b.client.delete("/positions/D1"))
+        await sending.arrived.wait()
+        login = asyncio.create_task(on_b.manager.login(force=True))
+        await _idle()
+        assert SWITCH not in on_b.broker.calls
+    login.cancel()
+    await _finish(login)
+    if not sent:
+        sending.release.set()
+        await _finish(close)
+
+    _assert_next_order_is_on_b(on_b, await on_b.execute(on_b.preview()))
+
+
+@pytest.mark.parametrize(
+    "outcome, new_process",
+    [(o, new) for o in ("timeout", "dropped", "server_error", "cancelled") for new in (False, True)]
+    + [("killed", True)],
+)
+async def test_order_after_a_switch_with_an_unknown_outcome(on_b, outcome, new_process):
+    # The broker did switch to A, but this process never learned it.
+    switching = on_b.broker.hold(SWITCH)
+    switching.answer.clear()
+    switching.release.set()
+    switch = asyncio.create_task(on_b.manager.switch_account("A"))
+    await switching.handled.wait()
+    if outcome == "cancelled":
+        switch.cancel()
+        await _finish(switch)
+    elif outcome != "killed":
+        switching.outcome = {
+            "timeout": httpx.ReadTimeout("no answer"),
+            "dropped": httpx.ReadError("connection reset"),
+            "server_error": _Http(500, {"errorCode": "error.internal"}),
+        }[outcome]
+        switching.answer.set()
+        assert isinstance((await _finish(switch))[0], Exception)
+
+    if new_process:
+        session_mod.reset_session_manager()
+        on_b.client.session_tokens = None
+        on_b.manager = session_mod.get_session_manager()
+        assert on_b.manager.selected_account_id == "B"  # the selection is not lost
+    _assert_next_order_is_on_b(on_b, await on_b.execute(on_b.preview()))
+    switch.cancel()
+
+
+async def test_refused_switch_keeps_the_session(on_b):
+    switching = on_b.broker.hold(SWITCH)
+    switching.outcome = _Http(400, {"errorCode": "error.invalid.accountId"})
+    switching.release.set()
+    on_b.broker._handle, handle = (lambda call, *a: _Http(200, {})), on_b.broker._handle
+    assert isinstance((await _finish(on_b.manager.switch_account("X")))[0], CapitalCLIError)
+    on_b.broker._handle = handle
+
+    session_mod.reset_session_manager()
+    on_b.manager = session_mod.get_session_manager()
+    _assert_next_order_is_on_b(on_b, await on_b.execute(on_b.preview()))
+    assert LOGIN not in on_b.broker.calls
+
+
+async def test_login_that_fails_at_the_account_selection(on_b):
+    selecting = on_b.broker.hold(SWITCH)
+    selecting.outcome = _Http(400, {"errorCode": "error.invalid.accountId"})
+    selecting.release.set()
+    assert isinstance((await _finish(on_b.manager.login(force=True)))[0], CapitalCLIError)
+    assert not on_b.manager.get_status().logged_in
+
+    _assert_next_order_is_on_b(on_b, await on_b.execute(on_b.preview()))
+
+
+async def test_account_read_back_late_does_not_mislabel_the_session(on_b):
+    # Read back as A during B -> A -> B: the session is on B again when the answer arrives.
+    on_b.broker.sessions.clear()
+    reading_back = on_b.broker.hold(("GET", "/session"))
+    reading_back.answer.clear()
+    order = asyncio.create_task(on_b.client.post("/positions", json={"epic": "GOLD"}))
+    await reading_back.arrived.wait()
+    await on_b.manager.switch_account("A")
+    reading_back.release.set()
+    await reading_back.handled.wait()
+    await on_b.manager.switch_account("B")
+    reading_back.answer.set()
+    assert isinstance((await _finish(order))[0], CapitalCLIError)
+    assert on_b.manager.account_id != "A"
+
+    _assert_next_order_is_on_b(on_b, await on_b.execute(on_b.preview()))
+
+
+# --- when the active account is not known yet ---
+
+
+@pytest.mark.parametrize("kind", ["position", "working_order"])
+async def test_preview_of_another_account_executed_during_the_first_login(setup, kind):
+    selecting = setup.broker.hold(SWITCH)
+    login = asyncio.create_task(setup.manager.login(account_id="B"))
+    await selecting.arrived.wait()
+    if kind == "position":
+        execute = setup.execute(setup.preview("A"))
+    else:
+        preview_id = setup.preview("A", type="LIMIT", level=1.0)
+        execute = setup.trading.execute_working_order(preview_id, confirm=True, wait=False)
+    order = asyncio.create_task(execute)
+    await _idle()
+    selecting.release.set()
+    result = (await _finish(order, login))[0]
+
+    assert isinstance(result, CapitalCLIError), result
+    assert result.code == ErrorCode.PREVIEW_ACCOUNT_MISMATCH
+    assert setup.broker.done == []
+
+
+async def test_close_during_the_first_login_names_the_account(setup):
+    selecting = setup.broker.hold(SWITCH)
+    login = asyncio.create_task(setup.manager.login(account_id="B"))
+    await selecting.arrived.wait()
+    close = asyncio.create_task(setup.trading.close_position("D1", confirm=True, wait=False))
+    await _idle()
+    selecting.release.set()
+
+    _assert_next_order_is_on_b(setup, (await _finish(close, login))[0])
+
+
+async def test_logout_before_the_order_keeps_the_previews_account(on_b):
+    # Logged out between the check and the order, then logged in on the default account.
+    positions = on_b.broker.hold(POSITIONS)
+    positions.answer.clear()
+    positions.release.set()
+    order = asyncio.create_task(on_b.execute(on_b.preview()))
+    await positions.handled.wait()
+    await on_b.manager.logout()
+    await on_b.manager.login()
+    positions.answer.set()
+
+    _assert_refused((await _finish(order))[0])
+    assert ORDER not in on_b.broker.calls
+
+
+async def test_logout_before_the_check_keeps_the_previews_account(on_b):
+    # A listener logs out while the execute is still selecting B, so no account is active at
+    # the check; the next request logs in again, on the default account.
+    await on_b.manager._switch("A", remember=False)
+    on_b.manager.add_account_switch_listener(on_b.manager.logout)
+
+    _assert_refused((await _finish(on_b.execute(on_b.preview())))[0])
+    assert ORDER not in on_b.broker.calls
+
+
+# --- re-logins, failures and event loops ---
+
+
+async def test_second_relogin_does_not_undo_a_switch(on_b):
+    # Both requests go out without a session, so neither 401 tells which session it was for.
+    on_b.manager.tokens = on_b.client.session_tokens = None
+    logging_in = on_b.broker.hold(LOGIN)
+    closes = [asyncio.create_task(on_b.client.delete(f"/positions/{n}")) for n in "12"]
+    await logging_in.arrived.wait()
+    switch = asyncio.create_task(on_b.manager.switch_account("C"))
+    await _idle()
+    logging_in.release.set()
+    await _finish(*closes, switch)
+
+    assert on_b.manager.account_id == on_b.broker_account() == "C"
+
+
+async def test_requests_waiting_for_a_switch_that_fails_share_one_login(on_b):
+    switching = on_b.broker.hold(SWITCH)
+    switching.outcome = httpx.ReadTimeout("no answer")
+    switch = asyncio.create_task(on_b.manager.switch_account("A"))
+    await switching.arrived.wait()
+    waiting = [asyncio.create_task(on_b.client.get("/positions")) for _ in range(3)]
+    waiting.append(asyncio.create_task(on_b.client.delete("/positions/D1")))
+    await _idle()
+    switching.release.set()
+    _, *results = await _finish(switch, *waiting)
+
+    assert not any(isinstance(r, Exception) for r in results), results
+    assert on_b.broker.calls.count(LOGIN) == 1
+    assert on_b.broker.done == [(*CLOSE, "B")]
+
+
+async def test_order_rejected_after_a_logout_does_not_log_in_again(on_b):
+    on_b.broker.sessions.clear()
+    sending = on_b.broker.hold(ORDER)
+    order = asyncio.create_task(on_b.client.post("/positions", json={"epic": "GOLD"}))
+    await sending.arrived.wait()
+    await on_b.manager.logout()
+    sending.release.set()
+    result = (await _finish(order))[0]
+
+    assert isinstance(result, CapitalCLIError), result
+    assert result.code == ErrorCode.PREVIEW_ACCOUNT_MISMATCH
+    assert LOGIN not in on_b.broker.calls
+
+
+async def test_switch_goes_ahead_after_an_order_that_failed(on_b):
+    sending = on_b.broker.hold(ORDER)
+    sending.outcome = httpx.ReadTimeout("no answer")
+    sending.release.set()
+    assert isinstance((await _finish(on_b.execute(on_b.preview())))[0], CapitalCLIError)
+
+    await asyncio.wait_for(on_b.manager.switch_account("A"), timeout=5)
+    assert on_b.broker_account() == "A"
+
+
+@pytest.mark.parametrize("how", ["login", "relogin", "reapply"])
+async def test_listeners_run_after_every_switch_and_may_need_a_login_themselves(on_b, how):
+    runs = 0
+
+    async def listener() -> None:
+        nonlocal runs
+        runs += 1
+        if runs == 1:
+            on_b.broker.sessions.clear()  # the listener's own request is answered with 401
+        await on_b.client.get("/positions")
+
+    if how == "reapply":
+        await on_b.manager._switch("A", remember=False)
+    on_b.manager.add_account_switch_listener(listener)
+    if how == "login":
+        call = on_b.manager.login(force=True)
+    elif how == "relogin":
+        on_b.broker.sessions.clear()
+        call = on_b.client.get("/positions")
+    else:
+        call = on_b.manager.ensure_logged_in()
+    await asyncio.wait_for(call, timeout=5)
+
+    assert runs == 2
+    assert on_b.manager.account_id == on_b.broker_account() == "B"
+
+
+def test_one_event_loop_after_another(setup):
+    async def order_during_a_switch(to: str) -> None:
+        switching = setup.broker.hold(SWITCH)
+        switch = asyncio.create_task(setup.manager.switch_account(to))
+        await switching.arrived.wait()
+        order = asyncio.create_task(setup.client.post("/positions", json={"epic": "GOLD"}))
+        await _idle()
+        switching.release.set()
+        result, switched = await _finish(order, switch)
+        assert isinstance(result, CapitalCLIError), result
+        assert switched == {}
+
+        sending = setup.broker.hold(ORDER)
+        order = asyncio.create_task(setup.client.post("/positions", json={"epic": "GOLD"}))
+        await sending.arrived.wait()
+        switch = asyncio.create_task(setup.manager.switch_account("A"))
+        await _idle()
+        sending.release.set()
+        assert not any(isinstance(r, Exception) for r in await _finish(order, switch))
+
+    asyncio.run(setup.manager.login())
+    asyncio.run(order_during_a_switch("B"))
+    asyncio.run(order_during_a_switch("C"))
+    assert [account for *_, account in setup.broker.done] == ["B", "C"]
+
+
+def test_loop_that_ended_with_an_order_on_its_way_does_not_block_the_next(setup):
+    async def log_in_and_send() -> asyncio.Task:
+        await setup.manager.login()
+        sending = setup.broker.hold(ORDER)
+        order = asyncio.create_task(setup.client.post("/positions", json={"epic": "GOLD"}))
+        await sending.arrived.wait()
+        return order
+
+    first = asyncio.new_event_loop()
+    order = first.run_until_complete(log_in_and_send())
+    try:
+        asyncio.run(asyncio.wait_for(setup.manager.switch_account("B"), timeout=5))
+        assert setup.manager.account_id == "B"
+    finally:
+        order.cancel()
+        first.run_until_complete(asyncio.gather(order, return_exceptions=True))
+        first.close()

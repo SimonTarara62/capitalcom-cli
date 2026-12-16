@@ -2,8 +2,8 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from typing import Any
 
 import httpx
@@ -20,6 +20,7 @@ from .errors import (
 )
 from .models import SessionTokens
 from .rate_limit import get_rate_limiter
+from .utils import PerLoop
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,27 @@ def _auth_error(response: httpx.Response) -> SessionError:
     return SessionError(message, code="AUTH_FAILED", details=details)
 
 
+class _ChangesOnTheirWay:
+    """Counts requests that change something and are sent but not answered yet."""
+
+    def __init__(self) -> None:
+        self._count = 0
+        self._none = asyncio.Event()
+        self._none.set()
+
+    def __enter__(self) -> None:
+        self._count += 1
+        self._none.clear()
+
+    def __exit__(self, *_: object) -> None:
+        self._count -= 1
+        if not self._count:
+            self._none.set()
+
+    async def wait_for_none(self) -> None:
+        await self._none.wait()
+
+
 class CapitalClient:
     """HTTP client for Capital.com REST API."""
 
@@ -69,10 +91,7 @@ class CapitalClient:
         self._relogin: Callable[..., Awaitable[None]] | None = None
         self._session_gate: Callable[[], Awaitable[None]] | None = None
         self._active_account: Callable[[], str | None] | None = None
-        # Requests that change something and are on their way to the broker.
-        self._changes_on_their_way = 0
-        self._no_change_on_its_way = asyncio.Event()
-        self._no_change_on_its_way.set()
+        self._changes_on_their_way = PerLoop(_ChangesOnTheirWay)
 
     def set_relogin(self, callback: Callable[..., Awaitable[None]]) -> None:
         """Register an async callback used to force a re-login on auth expiry.
@@ -103,18 +122,6 @@ class CapitalClient:
 
     def _active(self) -> str | None:
         return self._active_account() if self._active_account else None
-
-    @contextmanager
-    def _on_its_way(self) -> Iterator[None]:
-        """Mark a request that changes something as sent and not answered yet."""
-        self._changes_on_their_way += 1
-        self._no_change_on_its_way.clear()
-        try:
-            yield
-        finally:
-            self._changes_on_their_way -= 1
-            if not self._changes_on_their_way:
-                self._no_change_on_its_way.set()
 
     def _get_client(self) -> httpx.AsyncClient:
         """Get or create HTTP client."""
@@ -244,7 +251,7 @@ class CapitalClient:
             elif method.upper() == "PUT":
                 # An account switch: what was sent before it is still meant for the old
                 # account. The gate holds back new requests meanwhile.
-                await self._no_change_on_its_way.wait()
+                await self._changes_on_their_way.get().wait_for_none()
             # What this attempt is sent with (no await between here and the send
             # being scheduled, so tokens and account belong together).
             sent_tokens = self.session_tokens
@@ -256,7 +263,7 @@ class CapitalClient:
                     raise AccountChangedError(account, sent_account)
             headers = self._get_auth_headers()
             try:
-                with self._on_its_way() if changes else nullcontext():
+                with self._changes_on_their_way.get() if changes else nullcontext():
                     response = await client.request(
                         method=method,
                         url=url,

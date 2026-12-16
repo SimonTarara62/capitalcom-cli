@@ -78,6 +78,8 @@ class _FakeSession:
 
 
 class _FakePreview:
+    account_id = None
+
     def __init__(self, normalized: dict[str, Any]) -> None:
         self.normalized_request = normalized
 
@@ -270,6 +272,7 @@ async def test_execute_position_happy_path(wired):
     assert post[1] == "/positions"
     assert post[2]["json"] == {"epic": "GOLD", "direction": "BUY", "size": 1.0}
     assert post[2]["rate_limit_type"] == "trading"
+    assert post[2]["account"] == "ACC1"
     assert risk.increment_calls == 1
     assert risk.events == ["guard", "GET", "limit", "claim", "POST", "record", "increment"]
     assert risk.claimed == ["PV1"]
@@ -319,6 +322,7 @@ async def test_execute_working_order_happy_path(wired):
     assert post[0] == "POST"
     assert post[1] == "/workingorders"
     assert post[2]["rate_limit_type"] == "trading"
+    assert post[2]["account"] == "ACC1"
     assert post[2]["json"]["type"] == "LIMIT"
     assert post[2]["json"]["level"] == 1900.0
     assert risk.increment_calls == 1
