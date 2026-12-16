@@ -370,6 +370,203 @@ def test_permission_error_without_lock_file_surfaces_promptly(state_file, monkey
     assert "Remove it" not in str(excinfo.value)
 
 
+def test_lock_that_vanishes_after_a_permission_error_is_tried_again(state_file, monkeypatch):
+    # Windows refuses to create a file whose old copy is still being deleted. By the time
+    # the code looks, that copy can be gone: the refusal is over, not a missing permission.
+    from capital_cli.core import state as state_mod
+
+    real_open = state_mod.os.open
+    refusals = iter([PermissionError(13, "Permission denied")] * 2)
+
+    def flaky_open(path, *args, **kwargs):
+        if str(path) == str(_lock_path(state_file)):
+            for refusal in refusals:
+                raise refusal
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(state_mod.os, "open", flaky_open)
+    preview = _make_preview()
+    state_mod.StateStore().save_preview(preview)
+
+    assert next(refusals, None) is None  # both refusals were met
+    assert state_mod.StateStore().load_preview(preview.preview_id) is not None
+    assert not _lock_path(state_file).exists()
+
+
+def _refuse_twice(monkeypatch, method, target):
+    """Make Path.<method> on ``target`` fail twice, as Windows does while the file is in use."""
+    from pathlib import Path
+
+    original = getattr(Path, method)
+    refusals = iter([PermissionError(13, "Access is denied")] * 2)
+
+    def flaky(self, *args, **kwargs):
+        if self == target:
+            for refusal in refusals:
+                raise refusal
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, flaky)
+    return refusals
+
+
+def test_write_is_tried_again_while_the_state_file_is_being_read(state_file, monkeypatch):
+    from capital_cli.core.state import StateStore
+
+    refusals = _refuse_twice(monkeypatch, "replace", state_file.with_name("state.json.tmp"))
+    StateStore().increment_order_count("2026-12-16")
+
+    assert next(refusals, None) is None
+    assert StateStore().get_order_count("2026-12-16") == 1
+
+
+def test_read_is_tried_again_while_the_state_file_is_being_replaced(state_file, monkeypatch):
+    # Read as empty, the daily order limit would start again at 0.
+    from capital_cli.core.state import StateStore
+
+    StateStore().increment_order_count("2026-12-16")
+    refusals = _refuse_twice(monkeypatch, "read_text", state_file)
+
+    assert StateStore().get_order_count("2026-12-16") == 1
+    assert next(refusals, None) is None
+
+
+def test_refused_read_during_an_update_keeps_the_other_records(state_file, monkeypatch):
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    StateStore().save_preview(preview)
+    _refuse_twice(monkeypatch, "read_text", state_file)
+    StateStore().increment_order_count("2026-12-16")
+
+    assert StateStore().load_preview(preview.preview_id) is not None
+
+
+def test_state_file_that_stays_unreadable_is_an_error_not_an_empty_file(state_file, monkeypatch):
+    # Read as empty, an executed preview could be claimed again, the daily order limit
+    # would start at 0, and the next write would drop every record.
+    from pathlib import Path
+
+    from capital_cli.core.errors import CapitalCLIError, ErrorCode
+    from capital_cli.core.state import StateStore
+
+    store = StateStore()
+    preview = _make_preview()
+    store.save_preview(preview)
+    assert store.claim_preview(preview, _T1) is None
+    before = state_file.read_bytes()
+    real_read = Path.read_text
+
+    def deny(self, *args, **kwargs):
+        if self == state_file:
+            raise PermissionError(13, "Permission denied")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", deny)
+    for use in (
+        lambda: store.claim_preview(preview, _T1),
+        lambda: store.get_order_count("2026-12-16"),
+        lambda: store.load_preview(preview.preview_id),
+        lambda: store.increment_order_count("2026-12-16"),
+    ):
+        with pytest.raises(CapitalCLIError) as excinfo:
+            use()
+        assert excinfo.value.code == ErrorCode.INTERNAL_ERROR
+        assert "cannot be read" in excinfo.value.message
+        assert str(state_file) in excinfo.value.message
+    assert state_file.read_bytes() == before
+    assert not _lock_path(state_file).exists()
+
+
+def test_missing_or_damaged_state_file_still_counts_as_empty(state_file):
+    from capital_cli.core.state import StateStore
+
+    assert StateStore().get_order_count("2026-12-16") == 0
+    state_file.write_text("{not json")
+    assert StateStore().get_order_count("2026-12-16") == 0
+
+
+def test_write_that_stays_refused_fails_promptly(state_file, monkeypatch):
+    import time
+    from pathlib import Path
+
+    from capital_cli.core.state import StateStore
+
+    def deny(self, target):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(Path, "replace", deny)
+    start = time.monotonic()
+    with pytest.raises(PermissionError):
+        StateStore().increment_order_count("2026-12-16")
+    assert time.monotonic() - start < 1.5
+    assert not _lock_path(state_file).exists()
+
+
+def _run_together(*workers) -> list[str]:
+    """Run the workers at the same moment; return the tracebacks of those that failed."""
+    import threading
+    import traceback
+
+    barrier = threading.Barrier(len(workers))
+    failures: list[str] = []
+
+    def run(worker) -> None:
+        barrier.wait()
+        try:
+            worker()
+        except Exception:  # noqa: BLE001 - returned to the test
+            failures.append(traceback.format_exc())
+
+    threads = [threading.Thread(target=run, args=(w,)) for w in workers]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return failures
+
+
+# The next two tests put load on the file. Only Windows refuses operations on a file in use,
+# so only the Windows CI jobs can make them fail.
+
+
+def test_many_writers_never_fail_on_the_lock_file(state_file):
+    from capital_cli.core.state import StateStore
+
+    def write() -> None:
+        store = StateStore(state_file)
+        for _ in range(40):
+            store.increment_order_count("2026-12-16")
+
+    failures = _run_together(*[write] * 8)
+
+    assert not failures, f"{len(failures)} of 8 writers failed:\n" + "\n".join(failures)
+    assert StateStore(state_file).get_order_count("2026-12-16") == 8 * 40
+
+
+def test_readers_and_a_writer_do_not_disturb_each_other(state_file):
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    StateStore(state_file).save_preview(preview)
+    missed: list[int] = []
+
+    def write() -> None:
+        store = StateStore(state_file)
+        for _ in range(200):
+            store.increment_order_count("2026-12-16")
+
+    def read() -> None:
+        store = StateStore(state_file)
+        missed.append(sum(store.load_preview(preview.preview_id) is None for _ in range(400)))
+
+    failures = _run_together(write, read, read, read)
+
+    assert not failures, f"{len(failures)} failed:\n" + "\n".join(failures)
+    assert missed == [0, 0, 0]  # a stored preview is never reported as missing
+    assert StateStore(state_file).get_order_count("2026-12-16") == 200
+
+
 def test_corrupt_claimed_record_is_refused_not_overwritten(state_file):
     import json
 
