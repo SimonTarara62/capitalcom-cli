@@ -115,9 +115,9 @@ async def test_ensure_logged_in_reconciles_account_on_restored_session(tmp_path,
     async def fake_switch(account_id: str, *, remember: bool):
         switched_to.append((account_id, remember))
         sm.account_id = account_id
-        return {}
+        return {}, True
 
-    monkeypatch.setattr(sm, "_switch", fake_switch)
+    monkeypatch.setattr(sm, "_switch_locked", fake_switch)
 
     await sm.ensure_logged_in()
 

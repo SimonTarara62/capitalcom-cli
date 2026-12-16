@@ -8,6 +8,7 @@ from typing import Any
 
 from .config import get_config
 from .errors import (
+    AccountChangedError,
     CapitalCLIError,
     ErrorCode,
     RateLimitedError,
@@ -43,6 +44,7 @@ class SessionManager:
         # The account explicitly chosen via switch_account() / login(account_id=...);
         # re-applied after every re-login until logout().
         self.selected_account_id: str | None = None
+        # Held while a login or an account switch is in flight.
         self._login_lock = asyncio.Lock()
         # Serialises re-logins so requests that fail together share one new session.
         self._relogin_lock = asyncio.Lock()
@@ -94,11 +96,12 @@ class SessionManager:
         )
 
     async def wait_until_settled(self) -> None:
-        """Wait until no login is in flight.
+        """Wait until no login and no account switch is in flight.
 
         A new session starts on the default account and only then switches to the
         pinned or selected one. The HTTP client waits here before it sends a
         request, so nothing goes out on a session that is not on its account yet.
+        It must not suspend between the moment the lock is free and its return.
         """
         async with self._login_lock:
             pass
@@ -124,15 +127,8 @@ class SessionManager:
         raises ``AUTH_FAILED`` and nothing is retried.
         """
         async with self._relogin_lock:
-            await self.wait_until_settled()
-            renewed = (
-                failed_tokens is not None
-                and self.tokens is not None
-                and self.tokens.cst != failed_tokens.cst
-            )
             if not keep_account:
-                if not renewed:
-                    await self.login(force=True)
+                await self._renew(failed_tokens)
                 return
 
             expected = account if account is not None else self.account_id
@@ -142,26 +138,18 @@ class SessionManager:
                     "not known, so the request was not sent again. Log in and repeat it.",
                     code=ErrorCode.AUTH_FAILED,
                 )
-            if renewed and self.account_id != expected:
-                # Someone renewed the session and it is on another account now (an
-                # explicit switch while the request was in flight): do not undo that.
-                raise SessionError(
-                    f"Authentication failed: the session was renewed, but the active "
-                    f"account is now {self.account_id} instead of account {expected}. "
-                    "The request was not sent again.",
-                    code=ErrorCode.AUTH_FAILED,
-                )
             try:
-                if not renewed:
-                    await self.login(force=True)
+                await self._renew(failed_tokens, account=expected)
                 if self.account_id != expected:
-                    await self._switch(expected, remember=False)
+                    # Another request renewed the session, or the account was switched
+                    # meanwhile: do not undo that.
+                    raise AccountChangedError(expected, self.account_id)
                 # No re-login from inside this check: a 401 here means "not confirmed".
                 response = await self.client.request("GET", "/session", retry_on_auth_error=False)
                 data = response.json() if response.text else {}
                 active = data.get("accountId") if isinstance(data, dict) else None
-            except RateLimitedError:
-                raise  # the broker's rate limit keeps its own error code
+            except (RateLimitedError, AccountChangedError):
+                raise  # these keep their own error code
             except Exception as e:  # noqa: BLE001 - any failure means "do not retry"
                 reason = e.message if isinstance(e, CapitalCLIError) else str(e)
                 raise SessionError(
@@ -170,6 +158,8 @@ class SessionManager:
                     code=ErrorCode.AUTH_FAILED,
                     details=dict(e.details) if isinstance(e, CapitalCLIError) else None,
                 ) from e
+            if self.account_id != expected:  # switched while the answer was on its way
+                raise AccountChangedError(expected, self.account_id)
             if active != expected:
                 if isinstance(active, str) and active:
                     self.account_id = active
@@ -180,6 +170,21 @@ class SessionManager:
                     "The request was not sent again.",
                     code=ErrorCode.AUTH_FAILED,
                 )
+
+    async def _renew(
+        self, failed_tokens: SessionTokens | None, *, account: str | None = None
+    ) -> None:
+        """Start a new session (on ``account``) unless ``failed_tokens`` were replaced already."""
+        async with self._login_lock:
+            if (
+                failed_tokens is not None
+                and self.tokens is not None
+                and self.tokens.cst != failed_tokens.cst
+            ):
+                return
+            _, switched = await self._login_locked(keep_account_id=account)
+        if switched:
+            await self._notify_switched()
 
     async def login(self, *, force: bool = False, account_id: str | None = None) -> dict[str, Any]:
         """
@@ -198,71 +203,86 @@ class SessionManager:
                 logger.debug("Session still valid, skipping login")
                 return {"message": "Session already active"}
 
-            logger.info(f"Logging in to {self.config.cap_env.value} environment")
+            response_data, switched = await self._login_locked(account_id=account_id)
+        if switched:
+            await self._notify_switched()
+        return response_data
 
-            # Prepare login request
-            login_data = {
-                "identifier": self.config.cap_identifier,
-                "password": self.config.cap_api_password,
-                "encryptedPassword": False,
-            }
+    async def _login_locked(
+        self, *, account_id: str | None = None, keep_account_id: str | None = None
+    ) -> tuple[dict[str, Any], bool]:
+        """POST /session and select the account; the caller holds ``_login_lock``.
 
-            try:
-                # POST /session with special rate limit
-                response = await self.client.post(
-                    "/session",
-                    json=login_data,
-                    rate_limit_type="session",
-                )
+        ``account_id`` is an explicit choice and is remembered; ``keep_account_id``
+        only says where the new session has to end. Returns the login response and
+        whether the account was switched.
+        """
+        logger.info(f"Logging in to {self.config.cap_env.value} environment")
 
-                # Extract tokens from headers
-                cst = response.headers.get("CST")
-                x_security_token = response.headers.get("X-SECURITY-TOKEN")
+        # Prepare login request
+        login_data = {
+            "identifier": self.config.cap_identifier,
+            "password": self.config.cap_api_password,
+            "encryptedPassword": False,
+        }
 
-                if not cst or not x_security_token:
-                    raise SessionError("Login response missing required tokens")
+        try:
+            # POST /session with special rate limit
+            response = await self.client.post(
+                "/session",
+                json=login_data,
+                rate_limit_type="session",
+            )
 
-                # Store tokens
-                self.tokens = SessionTokens(
-                    cst=cst,
-                    x_security_token=x_security_token,
-                )
+            # Extract tokens from headers
+            cst = response.headers.get("CST")
+            x_security_token = response.headers.get("X-SECURITY-TOKEN")
 
-                # Update client tokens
-                self.client.session_tokens = self.tokens
+            if not cst or not x_security_token:
+                raise SessionError("Login response missing required tokens")
 
-                # Parse response body
-                response_data = response.json()
+            # Store tokens
+            self.tokens = SessionTokens(
+                cst=cst,
+                x_security_token=x_security_token,
+            )
 
-                # Extract account ID if present
-                if "currentAccountId" in response_data:
-                    self.account_id = response_data["currentAccountId"]
+            # Update client tokens
+            self.client.session_tokens = self.tokens
 
-                logger.info(f"Login successful, account: {self.account_id}")
+            # Parse response body
+            response_data: dict[str, Any] = response.json()
 
-                # Switch account if requested
-                target_account = (
-                    account_id or self.config.cap_default_account_id or self.selected_account_id
-                )
-                if target_account and target_account != self.account_id:
-                    # Only an explicit login(account_id=...) becomes the remembered
-                    # selection; a pin (cap_default_account_id) or a re-applied
-                    # selection leaves it as it was.
-                    await self._switch(
-                        target_account, remember=bool(account_id) and target_account == account_id
-                    )
-                if account_id and self.account_id == account_id:
-                    # Explicit choice counts only once the broker is on it.
+            # The account the broker starts the session on. It becomes the active account
+            # only if the session stays on it, so that nothing is made for it by accident.
+            current = response_data.get("currentAccountId", self.account_id)
+
+            # Switch account if requested. Only an explicit login(account_id=...) becomes
+            # the remembered selection; a pin (cap_default_account_id) or a re-applied
+            # selection leaves it as it was.
+            target_account = (
+                account_id
+                or keep_account_id
+                or self.config.cap_default_account_id
+                or self.selected_account_id
+            )
+            switched = False
+            if target_account and target_account != current:
+                _, switched = await self._switch_locked(target_account, remember=bool(account_id))
+            else:
+                self.account_id = current
+                if account_id:
                     self.selected_account_id = account_id
-
                 self._persist_session()
-                return response_data
 
-            except Exception as e:
-                logger.error(f"Login failed: {e}")
-                self.tokens = None
-                self.client.session_tokens = None
-                raise
+            logger.info(f"Login successful, account: {self.account_id}")
+            return response_data, switched
+
+        except Exception as e:
+            logger.error(f"Login failed: {e}")
+            self.tokens = None
+            self.client.session_tokens = None
+            raise
 
     def add_account_switch_listener(self, listener: Callable[[], Awaitable[None]]) -> None:
         """Register an async callback run after every completed account switch.
@@ -286,7 +306,22 @@ class SessionManager:
         return await self._switch(account_id, remember=True)
 
     async def _switch(self, account_id: str, *, remember: bool) -> dict[str, Any]:
-        """PUT /session to ``account_id``; record it as the selection only if ``remember``."""
+        """Switch once no login or other switch is in flight, then tell the listeners."""
+        async with self._login_lock:
+            result, switched = await self._switch_locked(account_id, remember=remember)
+        if switched:
+            await self._notify_switched()
+        return result
+
+    async def _switch_locked(
+        self, account_id: str, *, remember: bool
+    ) -> tuple[dict[str, Any], bool]:
+        """PUT /session to ``account_id``; the caller holds ``_login_lock``.
+
+        The account is recorded as the selection only if ``remember``. Returns the
+        broker's answer and whether the account changed. The client sends this once
+        every order, close, cancel or amend on its way has been answered.
+        """
         if not self.tokens:
             raise SessionError("Not logged in", code="SESSION_NOT_INITIALIZED")
 
@@ -313,14 +348,15 @@ class SessionManager:
             self.selected_account_id = account_id
         self._persist_session()
 
-        if switched:
-            for listener in list(self._account_switch_listeners):
-                try:
-                    await listener()
-                except Exception as e:  # noqa: BLE001 - the switch itself succeeded
-                    logger.warning(f"Account-switch listener failed: {e}")
+        return result, switched
 
-        return result
+    async def _notify_switched(self) -> None:
+        """Run the listeners; without the lock, so they can use the session."""
+        for listener in list(self._account_switch_listeners):
+            try:
+                await listener()
+            except Exception as e:  # noqa: BLE001 - the switch itself succeeded
+                logger.warning(f"Account-switch listener failed: {e}")
 
     async def ping(self) -> dict[str, Any]:
         """
@@ -400,10 +436,22 @@ class SessionManager:
         # target-account switch on its own paths, but a still-valid/restored token
         # skips login entirely, so reconcile the active account here: the pin,
         # else the remembered selection (the selection itself is unchanged).
-        target_account = self.config.cap_default_account_id or self.selected_account_id
-        if target_account and target_account != self.account_id:
-            logger.info(f"Reconciling active account to {target_account}")
-            await self._switch(target_account, remember=False)
+        if self._account_to_reapply() is None:
+            return
+        switched = False
+        async with self._login_lock:
+            # Read again: a switch or a login may have finished while this waited.
+            target_account = self._account_to_reapply()
+            if target_account is not None:
+                logger.info(f"Reconciling active account to {target_account}")
+                _, switched = await self._switch_locked(target_account, remember=False)
+        if switched:
+            await self._notify_switched()
+
+    def _account_to_reapply(self) -> str | None:
+        """The pinned, else the remembered account, when another account is active."""
+        target = self.config.cap_default_account_id or self.selected_account_id
+        return target if target and target != self.account_id else None
 
     def get_status(self) -> SessionStatus:
         """Get current session status."""

@@ -17,6 +17,9 @@ The claim is released only when the broker definitely did not accept the order
 (``order_definitely_not_accepted``); any other failure, including cancellation,
 keeps it so the same preview cannot submit a second order.
 
+Each mutation belongs to the account that was active when it passed the guards. The
+client refuses to send it on another one, and the result and the audit line name it.
+
 ``audit_mutation`` moves INTO the service because the audit line is a
 side-effect of the mutation: SDK consumers get the same audit logging the CLI
 has, not just CLI users.
@@ -162,7 +165,7 @@ def _require_preview_kind(risk: RiskEngine, preview_id: str, *, working_order: b
 
 
 async def _submit_claimed_order(
-    risk: RiskEngine, preview_id: str, path: str, body: dict[str, Any]
+    risk: RiskEngine, preview_id: str, path: str, body: dict[str, Any], account: str | None
 ) -> dict[str, Any]:
     """Claim the preview, POST the order, then record its deal reference.
 
@@ -174,7 +177,7 @@ async def _submit_claimed_order(
     risk.claim_preview(preview_id)
     try:
         data: dict[str, Any] = (
-            await client.post(path, json=body, rate_limit_type="trading")
+            await client.post(path, json=body, rate_limit_type="trading", account=account)
         ).json()
     except BaseException as exc:
         if order_definitely_not_accepted(exc):
@@ -247,26 +250,25 @@ class TradingService:
         client = get_client()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
-        risk.validate_execution_guards(
-            confirm=confirm, preview_id=preview_id, account_id=sm.account_id
-        )
+        account = sm.account_id
+        risk.validate_execution_guards(confirm=confirm, preview_id=preview_id, account_id=account)
         _require_preview_kind(risk, preview_id, working_order=False)
         # Enforce the max-open-positions safety limit (engine makes no HTTP calls).
         open_positions = (await client.get("/positions")).json().get("positions", [])
         risk.check_open_position_limit(len(open_positions))
         normalized = risk.get_preview(preview_id).normalized_request
         body = build_broker_request(normalized, include_order_fields=False)
-        data = await _submit_claimed_order(risk, preview_id, "/positions", body)
+        data = await _submit_claimed_order(risk, preview_id, "/positions", body, account)
         risk.increment_order_count()
         if wait and "dealReference" in data:
             data["confirmation"] = await wait_for_confirmation(
                 data["dealReference"], timeout_s=timeout_s
             )
-        data["active_account_id"] = sm.account_id
+        data["active_account_id"] = account
         audit_mutation(
             command="execute-position",
             env=get_config().cap_env.value,
-            account=sm.account_id,
+            account=account,
             epic=normalized.get("epic"),
             size=normalized.get("size"),
             preview_id=preview_id,
@@ -286,23 +288,22 @@ class TradingService:
         sm = get_session_manager()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
-        risk.validate_execution_guards(
-            confirm=confirm, preview_id=preview_id, account_id=sm.account_id
-        )
+        account = sm.account_id
+        risk.validate_execution_guards(confirm=confirm, preview_id=preview_id, account_id=account)
         _require_preview_kind(risk, preview_id, working_order=True)
         normalized = risk.get_preview(preview_id).normalized_request
         body = build_broker_request(normalized, include_order_fields=True)
-        data = await _submit_claimed_order(risk, preview_id, "/workingorders", body)
+        data = await _submit_claimed_order(risk, preview_id, "/workingorders", body, account)
         risk.increment_order_count()
         if wait and "dealReference" in data:
             data["confirmation"] = await wait_for_confirmation(
                 data["dealReference"], timeout_s=timeout_s
             )
-        data["active_account_id"] = sm.account_id
+        data["active_account_id"] = account
         audit_mutation(
             command="execute-order",
             env=get_config().cap_env.value,
-            account=sm.account_id,
+            account=account,
             epic=normalized.get("epic"),
             size=normalized.get("size"),
             preview_id=preview_id,
@@ -322,17 +323,18 @@ class TradingService:
         client = get_client()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
+        account = sm.account_id
         risk.validate_execution_guards(confirm=confirm)
-        data = (await client.delete(f"/positions/{deal_id}")).json()
+        data = (await client.delete(f"/positions/{deal_id}", account=account)).json()
         if wait and "dealReference" in data:
             data["confirmation"] = await wait_for_confirmation(
                 data["dealReference"], timeout_s=timeout_s
             )
-        data["active_account_id"] = sm.account_id
+        data["active_account_id"] = account
         audit_mutation(
             command="close",
             env=get_config().cap_env.value,
-            account=sm.account_id,
+            account=account,
             deal_reference=data.get("dealReference"),
             status=mutation_status(data),
         )
@@ -349,17 +351,18 @@ class TradingService:
         client = get_client()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
+        account = sm.account_id
         risk.validate_execution_guards(confirm=confirm)
-        data = (await client.delete(f"/workingorders/{deal_id}")).json()
+        data = (await client.delete(f"/workingorders/{deal_id}", account=account)).json()
         if wait and "dealReference" in data:
             data["confirmation"] = await wait_for_confirmation(
                 data["dealReference"], timeout_s=timeout_s
             )
-        data["active_account_id"] = sm.account_id
+        data["active_account_id"] = account
         audit_mutation(
             command="cancel",
             env=get_config().cap_env.value,
-            account=sm.account_id,
+            account=account,
             deal_reference=data.get("dealReference"),
             status=mutation_status(data),
         )
@@ -391,6 +394,7 @@ class TradingService:
         client = get_client()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
+        account = sm.account_id
         risk.validate_execution_guards(confirm=confirm)
         current_data = (await client.get(f"/positions/{deal_id}")).json()
         current = current_data.get("position") if isinstance(current_data, dict) else None
@@ -411,17 +415,17 @@ class TradingService:
             remove_profit=remove_profit,
             close_price=close_price,
         )
-        data = (await client.put(f"/positions/{deal_id}", json=merged)).json()
+        data = (await client.put(f"/positions/{deal_id}", json=merged, account=account)).json()
         if wait and "dealReference" in data:
             data["confirmation"] = await wait_for_confirmation(
                 data["dealReference"], timeout_s=timeout_s
             )
         data["amend_request"] = merged
-        data["active_account_id"] = sm.account_id
+        data["active_account_id"] = account
         audit_mutation(
             command="amend-position",
             env=get_config().cap_env.value,
-            account=sm.account_id,
+            account=account,
             deal_reference=data.get("dealReference"),
             status=mutation_status(data),
         )
@@ -455,6 +459,7 @@ class TradingService:
         client = get_client()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
+        account = sm.account_id
         risk.validate_execution_guards(confirm=confirm)
         listing = (await client.get("/workingorders")).json()
         current: dict[str, Any] | None = None
@@ -480,17 +485,17 @@ class TradingService:
         merged = merge_amend_body(
             current, body, remove_stop=remove_stop, remove_profit=remove_profit
         )
-        data = (await client.put(f"/workingorders/{deal_id}", json=merged)).json()
+        data = (await client.put(f"/workingorders/{deal_id}", json=merged, account=account)).json()
         if wait and "dealReference" in data:
             data["confirmation"] = await wait_for_confirmation(
                 data["dealReference"], timeout_s=timeout_s
             )
         data["amend_request"] = merged
-        data["active_account_id"] = sm.account_id
+        data["active_account_id"] = account
         audit_mutation(
             command="amend-order",
             env=get_config().cap_env.value,
-            account=sm.account_id,
+            account=account,
             deal_reference=data.get("dealReference"),
             status=mutation_status(data),
         )

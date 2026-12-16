@@ -7,6 +7,7 @@ from typing import Any
 
 from .config import get_config
 from .errors import (
+    AccountChangedError,
     CapitalCLIError,
     ConfirmRequiredError,
     DryRunError,
@@ -34,12 +35,12 @@ logger = logging.getLogger(__name__)
 def order_definitely_not_accepted(exc: BaseException) -> bool:
     """True only when a failed order POST certainly did not reach the broker.
 
-    That is a 4xx upstream response, an auth failure (401/403), or the local
-    rate limiter (request never sent). Anything else (timeout/network error
+    That is a 4xx upstream response, an auth failure (401/403), the local rate
+    limiter or a changed account (request never sent). Anything else (timeout/network error
     with no status, 5xx, unknown exceptions, cancellation) is ambiguous: the
     order may have landed, so the preview claim must be kept.
     """
-    if isinstance(exc, RateLimitError):
+    if isinstance(exc, RateLimitError | AccountChangedError):
         return True
     if isinstance(exc, SessionError):
         return exc.code == ErrorCode.AUTH_FAILED

@@ -202,7 +202,15 @@ Executing a preview that did not pass raises `PreviewError` with code
 `PREVIEW_CHECKS_FAILED`; its message lists the failed checks and
 `details["failed_checks"]` holds them as `{"check", "message"}` dicts.
 Executing on another account than the preview's raises `PreviewError` with code
-`PREVIEW_ACCOUNT_MISMATCH`. The check uses the account this process believes is
+`PREVIEW_ACCOUNT_MISMATCH`.
+
+Every order, close, cancel and amend belongs to the account that was active when
+you called it. If your program switches account before the request is sent, the
+request is refused with the same code (`AccountChangedError`, a `PreviewError`):
+nothing was sent, and a preview can be executed again after switching back. A
+switch waits for such requests that are already on their way.
+
+Both checks use the account this process believes is
 active: a process that shares a cached session with another process that
 switches account cannot see that switch, so re-check the account (for example
 with `app.session.details()`) before executing. Expired previews are pruned from

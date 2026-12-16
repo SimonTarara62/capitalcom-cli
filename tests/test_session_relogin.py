@@ -384,39 +384,6 @@ async def test_parallel_failures_share_one_new_session(slow):
     assert broker.logins == logins_before + 1
 
 
-async def test_order_is_not_retried_when_the_account_changed_meanwhile(slow):
-    import asyncio
-
-    manager, client, broker = slow
-    await manager.login()
-    await manager.switch_account("B")
-    broker.revoke_all()
-
-    async def renew_and_switch_away():
-        await client.get("/positions")  # renews the session (on B)
-        await manager.switch_account("A")  # an explicit switch while the order is in flight
-
-    async def order():
-        await asyncio.sleep(0.5 * _STEP)
-        # hold the 401 back until the switch above is done
-        return await _order(client, "LATE")
-
-    original = broker.request
-
-    async def delayed(*, method, url, **kw):
-        resp = await original(method=method, url=url, **kw)
-        if (method, url) == ("POST", "/positions") and resp.status_code == 401:
-            await asyncio.sleep(8 * _STEP)
-        return resp
-
-    client._get_client().request = delayed
-    results = await asyncio.gather(renew_and_switch_away(), order(), return_exceptions=True)
-
-    assert isinstance(results[1], SessionError), results[1]
-    assert results[1].code == ErrorCode.AUTH_FAILED
-    assert broker.orders == []
-
-
 async def test_rate_limit_during_the_relogin_stays_rate_limited(live):
     from capital_cli.core.errors import RateLimitedError
 

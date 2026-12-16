@@ -350,7 +350,7 @@ async def test_close_position_happy_path(wired):
     client, _, _ = wire(risk=risk, responses={"/positions/D1": {"dealReference": "o_c"}})
     out = await TradingService().close_position("D1", confirm=True, timeout_s=20.0)
     assert risk.guard_calls == [{"confirm": True, "preview_id": None}]
-    assert client.calls[0] == ("DELETE", "/positions/D1", {})
+    assert client.calls[0] == ("DELETE", "/positions/D1", {"account": "ACC1"})
     assert confirmed == [("o_c", 20.0)]
     assert out["active_account_id"] == "ACC1"
     assert audited[0]["command"] == "close"
@@ -375,7 +375,7 @@ async def test_cancel_order_happy_path(wired):
     risk = _FakeRisk()
     client, _, _ = wire(risk=risk, responses={"/workingorders/D2": {"dealReference": "o_z"}})
     await TradingService().cancel_order("D2", confirm=True)
-    assert client.calls[0] == ("DELETE", "/workingorders/D2", {})
+    assert client.calls[0] == ("DELETE", "/workingorders/D2", {"account": "ACC1"})
     assert audited[0]["command"] == "cancel"
     assert audited[0]["deal_reference"] == "o_z"
 

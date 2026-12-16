@@ -24,6 +24,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   already executed to be claimed again, and was overwritten by the next write.
   Commands that need the state file now stop with "State file cannot be read".
   A missing file, or one that is not valid JSON, still counts as empty.
+- **An order can no longer land on another account when the account is switched
+  at the same moment.** This concerns programs that do both at once with the SDK;
+  a single `capctl` command does not. A switch between the account check and the
+  order moved the order to the new account without an error. Every order, close,
+  cancel and amend now belongs to the account it was made for. If another account
+  is active when it would be sent, it is refused with `PREVIEW_ACCOUNT_MISMATCH`
+  (SDK: `AccountChangedError`, a `PreviewError`), nothing is sent, and the preview
+  can still be used. A switch first waits for such requests that are already on
+  their way, and other requests wait for the switch. The result and the audit log
+  name the account the request was sent on.
 
 ## [0.8.1] - 2026-12-13
 
