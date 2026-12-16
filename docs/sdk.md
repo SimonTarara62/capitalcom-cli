@@ -269,6 +269,20 @@ landed. There is no broker idempotency key, so never blindly re-run
 `execute_position` on a TIMEOUT; reconcile via `app.trading.list_positions()` /
 `app.trading.list_orders()` first.
 
+Once the broker took a request (`execute_*`, `close_position`, `cancel_order`,
+`amend_*`), the call returns a result and does not raise. If the confirmation or the
+broker's answer cannot be read, or the answer has no deal reference, the confirmation's
+status is `TIMEOUT` as well, with the reason in `confirmation["error"]` (`code`,
+`message`).
+
+Only cancelling the task still ends the call without a result. If the answer had
+arrived, an error in the log says that the request was sent and names the deal
+reference, and the audit log (`CAP_AUDIT_LOG`) has it too. If not, the error in the log
+says that the broker may have processed the request.
+
+When no complete answer arrives, or the broker answers with an HTTP 5xx, the call raises
+`UpstreamError`, and the message says that the broker may have processed the request.
+
 ## Streaming
 
 `app.stream.prices(...)` is an async generator that yields typed `PriceTick`

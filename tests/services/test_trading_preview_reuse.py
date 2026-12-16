@@ -268,7 +268,7 @@ async def test_block_timeout_keeps_claim(
     assert refused.value.code == ErrorCode.PREVIEW_ALREADY_USED
     assert refused.value.message == OUTCOME_UNKNOWN
     _assert_posts(client, case, 1)
-    assert _order_count() == 0
+    assert _order_count() == 1  # it may have landed
     assert _audit_lines(audit_file) == []
 
 
@@ -288,7 +288,7 @@ async def test_block_5xx_keeps_claim(client: _FakeClient, audit_file: Path) -> N
     assert refused.value.code == ErrorCode.PREVIEW_ALREADY_USED
     assert refused.value.message == OUTCOME_UNKNOWN
     _assert_posts(client, case, 1)
-    assert _order_count() == 0
+    assert _order_count() == 1  # it may have landed
     assert _audit_lines(audit_file) == []
 
 

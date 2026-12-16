@@ -65,8 +65,9 @@ Add the EPIC to `CAP_ALLOWED_EPICS` in `.env`.
 ### Failed preview check: "Daily order limit reached (N/LIMIT today, resets at 00:00 UTC)"
 This is the `daily_order_limit` check of a preview: the preview command itself
 succeeds and shows the check as failed, and executing that preview exits 8
-(`PREVIEW_CHECKS_FAILED`). The day's order counter is at `CAP_MAX_ORDERS_PER_DAY`. The count resets at
-00:00 UTC. Unset, the limit is 20 on live and 200 on demo; `capctl doctor`
+(`PREVIEW_CHECKS_FAILED`). The day's order counter is at `CAP_MAX_ORDERS_PER_DAY`.
+An order that failed counts too, unless it was certainly refused, because it may have
+landed. The count resets at 00:00 UTC. Unset, the limit is 20 on live and 200 on demo; `capctl doctor`
 shows the value in effect, how many orders are used, and whether you set the
 limit. Raising it on a live account raises your real-money exposure.
 The count is kept per state file, not per environment, so demo orders also count

@@ -384,6 +384,16 @@ def test_release_allows_next_claim(tmp_path):
     assert engine.claim_preview(pid).executed_at is not None
 
 
+@pytest.mark.parametrize("mode", ["block", "allow"])
+def test_order_counts_on_the_day_it_was_claimed_for(tmp_path, mode):
+    engine = _claim_engine(tmp_path, mode)
+    pid = _saved_preview(engine)
+    engine.claim_preview(pid, count_on="2000-01-01")
+    assert engine.state.get_order_count("2000-01-01") == 1
+    engine.release_preview_claim(pid, counted_on="2000-01-01")
+    assert engine.state.get_order_count("2000-01-01") == 0
+
+
 def test_allow_mode_writes_no_claim(tmp_path):
     engine = _claim_engine(tmp_path, "allow")
     pid = _saved_preview(engine)

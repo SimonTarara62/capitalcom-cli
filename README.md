@@ -428,12 +428,12 @@ capctl trade positions
 **Branch on failure class in a script:**
 
 ```bash
-capctl --json trade execute-position "$PREVIEW" --yes
+RESULT=$(capctl --json trade execute-position "$PREVIEW" --yes)
 case $? in
-  0) echo "filled" ;;
+  0) printf '%s\n' "$RESULT" | jq -r .confirmation.status ;;  # ACCEPTED, REJECTED or TIMEOUT (unknown)
   4) echo "blocked by safety policy (trading disabled / confirm / risk limit)" ;;
   5) echo "auth problem — check credentials" ;;
-  7) echo "broker/upstream error — retry later" ;;
+  7) echo "broker error — check positions and orders before you send it again" ;;
 esac
 ```
 

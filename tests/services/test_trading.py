@@ -3,12 +3,11 @@
 Critical invariants (MOVE-NOT-REWRITE):
 - Execution guards run INSIDE the service BEFORE any mutating HTTP call.
 - execute-position fetches open positions and runs check_open_position_limit.
-- Each mutation: guard -> [limit] -> preview -> build -> HTTP -> increment ->
-  confirm -> audit, with identical kwargs. A blocked guard makes NO HTTP call,
-  NO increment, and NO audit.
-- Order executes claim the preview right before the POST and record the deal
-  reference right after it: guard -> [limit] -> claim -> POST -> record ->
-  increment. A blocked guard or limit makes NO claim.
+- Each mutation: guard -> [limit] -> preview -> build -> HTTP -> confirm ->
+  audit, with identical kwargs. A blocked guard makes NO HTTP call and NO audit.
+- Order executes claim the preview (and count the order) right before the POST and
+  record the deal reference right after it: guard -> [limit] -> claim -> POST ->
+  record. A blocked guard or limit makes NO claim.
 - audit_mutation now lives in the service module (SDK consumers get auditing).
 """
 
@@ -95,7 +94,6 @@ class _FakeRisk:
         self.guard_calls: list[dict[str, Any]] = []
         self.guard_accounts: list[str | None] = []
         self.limit_calls: list[int] = []
-        self.increment_calls = 0
         self.events: list[str] = []
         self.claimed: list[str] = []
         self.released: list[str] = []
@@ -122,22 +120,18 @@ class _FakeRisk:
     def get_preview(self, preview_id: str) -> _FakePreview:
         return _FakePreview(self._normalized)
 
-    def claim_preview(self, preview_id: str) -> _FakePreview:
+    def claim_preview(self, preview_id: str, *, count_on: str) -> _FakePreview:
         self.claimed.append(preview_id)
         self.events.append("claim")
         return _FakePreview(self._normalized)
 
-    def release_preview_claim(self, preview_id: str) -> None:
+    def release_preview_claim(self, preview_id: str, *, counted_on: str) -> None:
         self.released.append(preview_id)
         self.events.append("release")
 
     def record_preview_execution(self, preview_id: str, deal_reference: str | None) -> None:
         self.recorded.append((preview_id, deal_reference))
         self.events.append("record")
-
-    def increment_order_count(self) -> None:
-        self.increment_calls += 1
-        self.events.append("increment")
 
 
 class _FakeConfig:
@@ -229,11 +223,10 @@ async def test_execute_position_blocked_without_confirm(wired):
     client, _, _ = wire(risk=risk)
     with pytest.raises(ConfirmRequiredError):
         await TradingService().execute_position("PV1", confirm=False)
-    # Guard ran with confirm=False, but NO HTTP, NO increment, NO audit.
+    # Guard ran with confirm=False, but NO HTTP, NO claim (and so no count), NO audit.
     assert risk.guard_calls == [{"confirm": False, "preview_id": "PV1"}]
     assert client.calls == []
     assert risk.claimed == []
-    assert risk.increment_calls == 0
     assert audited == []
 
 
@@ -245,11 +238,10 @@ async def test_execute_position_blocked_at_open_limit(wired):
     )
     with pytest.raises(RiskLimitError):
         await TradingService().execute_position("PV1", confirm=True)
-    # Open positions were fetched and the limit was checked; no POST/increment/audit.
+    # Open positions were fetched and the limit was checked; no POST/claim/audit.
     assert client.calls == [("GET", "/positions", {})]
     assert risk.limit_calls == [1]
     assert risk.claimed == []
-    assert risk.increment_calls == 0
     assert audited == []
 
 
@@ -273,8 +265,7 @@ async def test_execute_position_happy_path(wired):
     assert post[2]["json"] == {"epic": "GOLD", "direction": "BUY", "size": 1.0}
     assert post[2]["rate_limit_type"] == "trading"
     assert post[2]["account"] == "ACC1"
-    assert risk.increment_calls == 1
-    assert risk.events == ["guard", "GET", "limit", "claim", "POST", "record", "increment"]
+    assert risk.events == ["guard", "GET", "limit", "claim", "POST", "record"]
     assert risk.claimed == ["PV1"]
     assert risk.recorded == [("PV1", "o_x")]
     assert risk.released == []
@@ -325,8 +316,7 @@ async def test_execute_working_order_happy_path(wired):
     assert post[2]["account"] == "ACC1"
     assert post[2]["json"]["type"] == "LIMIT"
     assert post[2]["json"]["level"] == 1900.0
-    assert risk.increment_calls == 1
-    assert risk.events == ["guard", "claim", "POST", "record", "increment"]
+    assert risk.events == ["guard", "claim", "POST", "record"]
     assert risk.claimed == ["PV2"]
     assert risk.recorded == [("PV2", "o_y")]
     assert audited[0]["command"] == "execute-order"
@@ -341,7 +331,6 @@ async def test_execute_working_order_blocked_without_confirm(wired):
         await TradingService().execute_working_order("PV2", confirm=False)
     assert client.calls == []
     assert risk.claimed == []
-    assert risk.increment_calls == 0
     assert audited == []
 
 

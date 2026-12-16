@@ -14,6 +14,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `RELEASING.md`. No change to the CLI or the SDK.
 
 ### Fixed
+- **An error after an order was sent no longer hides the order.** When the
+  confirmation could not be read (a rate limit, a lost session, an invalid answer),
+  `execute-*`, `close`, `cancel` and `amend-*` failed as if nothing had been sent,
+  and the deal reference was lost. They now return the result with the deal reference
+  and the confirmation status `TIMEOUT`; `confirmation.error` holds the reason (#46).
+  **Scripts:** these commands then exit with 0, no longer with 1, 5 or 7. Exit code 0
+  means that the request was sent; read `confirmation.status` for what became of it.
+  An answer without a deal reference has the status `TIMEOUT` as well.
+- **An order is counted before it is sent.** An order that fails now counts towards
+  `CAP_MAX_ORDERS_PER_DAY`, because it may have landed, unless it was certainly
+  refused. With `CAP_PREVIEW_REUSE=allow`, an order that cannot be counted is no longer
+  sent; before, it was sent and the command then failed.
+- **A request without a clear answer says so.** After a timeout, a dropped connection
+  or an HTTP 5xx, the error of a request that changes something says that the broker
+  may have processed it. A dropped connection is now an `UPSTREAM_ERROR` (exit code 7)
+  instead of an `INTERNAL_ERROR`. Interrupting such a request logs an error, with the
+  deal reference if there is one.
+- **Text from the broker no longer breaks the table output.** Square brackets in it
+  were taken for formatting: the text disappeared, or the command ended with a
+  traceback.
 - **Demo and live each keep their own login and selected account.** The state file
   had room for one login. A single `--live` command replaced the demo login, the
   account selected for demo was forgotten, and the next demo order ran on the default

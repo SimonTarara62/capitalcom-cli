@@ -4,18 +4,19 @@ Presentation-free: each method moves the broker orchestration out of
 ``cli/trade_cmds.py`` and returns the parsed JSON / preview result. No
 Typer/Rich/output here.
 
-MOVE-NOT-REWRITE: every mutation reproduces the exact CLI sequence —
-execution guards, the open-position-limit check (execute-position only),
-preview lookup, broker-request build, the single-use preview claim (order
-executes only), the HTTP call with the same ``rate_limit_type``, recording the
-deal reference on the claimed preview, ``increment_order_count``, the
-confirmation wait, the ``active_account_id`` annotation, and the
-``audit_mutation`` call — MINUS the presentation-only ``warn_if_live`` banner,
-which stays in the CLI command.
+Every mutation has the same sequence: execution guards, the open-position-limit
+check (execute-position only), preview lookup, broker-request build, the claim of
+the preview and the count of the order (order executes only), the HTTP call,
+recording the deal reference on the claimed preview, the confirmation wait, the
+``active_account_id`` annotation, and the ``audit_mutation`` call. The
+presentation-only ``warn_if_live`` banner stays in the CLI command.
 
-The claim is released only when the broker definitely did not accept the order
-(``order_definitely_not_accepted``); any other failure, including cancellation,
-keeps it so the same preview cannot submit a second order.
+The claim and the count are undone only when the broker definitely did not accept
+the order (``order_definitely_not_accepted``); any other failure, including
+cancellation, keeps them so the same preview cannot submit a second order.
+
+Once the broker took a request, nothing raises any more except a cancellation: an
+error there would read as if nothing had been sent (``_read_answer``, ``_complete``).
 
 Each mutation belongs to the account that was active when it passed the guards. The
 client refuses to send it on another one, and the result and the audit line name it.
@@ -27,24 +28,36 @@ has, not just CLI users.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
+
+import httpx
 
 from capital_cli.core.audit import audit_mutation
 from capital_cli.core.config import get_config
-from capital_cli.core.errors import CapitalCLIError, ErrorCode, PreviewError
+from capital_cli.core.errors import CapitalCLIError, ErrorCode, PreviewError, UpstreamError
 from capital_cli.core.http_client import get_client
 from capital_cli.core.models import (
     PreviewPositionRequest,
     PreviewResult,
     PreviewWorkingOrderRequest,
 )
-from capital_cli.core.risk import RiskEngine, get_risk_engine, order_definitely_not_accepted
+from capital_cli.core.risk import (
+    RiskEngine,
+    get_risk_engine,
+    order_day,
+    order_definitely_not_accepted,
+)
 from capital_cli.core.session import get_session_manager
 from capital_cli.services.confirmations import (
     build_broker_request,
     mutation_status,
+    unconfirmed,
     wait_for_confirmation,
 )
+
+logger = logging.getLogger(__name__)
 
 _STOP_KEYS = ("stopLevel", "stopDistance", "stopAmount")
 _PROFIT_KEYS = ("profitLevel", "profitDistance", "profitAmount")
@@ -167,23 +180,82 @@ def _require_preview_kind(risk: RiskEngine, preview_id: str, *, working_order: b
 async def _submit_claimed_order(
     risk: RiskEngine, preview_id: str, path: str, body: dict[str, Any], account: str | None
 ) -> dict[str, Any]:
-    """Claim the preview, POST the order, then record its deal reference.
+    """Claim the preview and count the order, then POST it.
 
     Between a successful claim and the POST outcome nothing releases the claim
     except a failure that certainly did not reach the broker. ``BaseException``
     is caught so a cancelled task keeps the claim; the error always propagates.
     """
     client = get_client()
-    risk.claim_preview(preview_id)
+    day = order_day()
+    risk.claim_preview(preview_id, count_on=day)
     try:
-        data: dict[str, Any] = (
-            await client.post(path, json=body, rate_limit_type="trading", account=account)
-        ).json()
+        response = await client.post(path, json=body, rate_limit_type="trading", account=account)
     except BaseException as exc:
         if order_definitely_not_accepted(exc):
-            risk.release_preview_claim(preview_id)
+            risk.release_preview_claim(preview_id, counted_on=day)
         raise
-    risk.record_preview_execution(preview_id, data.get("dealReference"))
+    return _read_answer(response)
+
+
+def _read_answer(response: httpx.Response) -> dict[str, Any]:
+    """The broker's answer to a request it took, also when it does not say which deal it is."""
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        data, reason = {}, "The broker's answer could not be read."
+    elif data.get("dealReference"):
+        return data
+    else:
+        reason = "The broker's answer has no deal reference."
+    return {**data, "confirmation": unconfirmed(reason, UpstreamError(reason))}
+
+
+async def _complete(
+    data: dict[str, Any],
+    *,
+    command: str,
+    account: str | None,
+    wait: bool,
+    timeout_s: float,
+    preview_id: str | None = None,
+    **audit: Any,
+) -> dict[str, Any]:
+    """Record a request the broker took, and add its confirmation and account to the answer."""
+    reference = data.get("dealReference")
+    try:
+        if preview_id is not None:
+            get_risk_engine().record_preview_execution(preview_id, reference)
+        if wait and reference:
+            try:
+                confirmation = await wait_for_confirmation(reference, timeout_s=timeout_s)
+            except Exception as exc:  # noqa: BLE001 - whatever it is, the request was sent
+                confirmation = unconfirmed("The confirmation could not be read.", exc)
+                reason = confirmation["error"]["message"]
+                logger.warning(f"The confirmation of {reference} could not be read: {reason}")
+            data["confirmation"] = confirmation
+        # A cancellation from the meantime is raised here, where it is reported. Without
+        # this it would silently replace the result when the task ends.
+        await asyncio.sleep(0)
+    except BaseException:
+        logger.error(
+            f"Interrupted, but the request was sent (deal reference {reference}). "
+            "Check open positions and orders before repeating it."
+        )
+        raise
+    finally:
+        audit_mutation(
+            command=command,
+            env=get_config().cap_env.value,
+            account=account,
+            deal_reference=reference,
+            status=mutation_status(data),
+            preview_id=preview_id,
+            **audit,
+        )
+    data["active_account_id"] = account
     return data
 
 
@@ -243,8 +315,8 @@ class TradingService:
     ) -> dict[str, Any]:
         """Execute a previewed position (SIDE EFFECT).
 
-        Sequence: guard -> preview kind -> open-position-limit -> preview -> build -> claim ->
-        POST /positions -> record -> increment -> confirm -> audit.
+        Sequence: guard -> preview kind -> open-position-limit -> preview -> build ->
+        claim and count -> POST /positions -> record -> confirm -> audit.
         """
         sm = get_session_manager()
         client = get_client()
@@ -260,31 +332,24 @@ class TradingService:
         normalized = risk.get_preview(preview_id).normalized_request
         body = build_broker_request(normalized, include_order_fields=False)
         data = await _submit_claimed_order(risk, preview_id, "/positions", body, account)
-        risk.increment_order_count()
-        if wait and "dealReference" in data:
-            data["confirmation"] = await wait_for_confirmation(
-                data["dealReference"], timeout_s=timeout_s
-            )
-        data["active_account_id"] = account
-        audit_mutation(
+        return await _complete(
+            data,
             command="execute-position",
-            env=get_config().cap_env.value,
             account=account,
+            wait=wait,
+            timeout_s=timeout_s,
             epic=normalized.get("epic"),
             size=normalized.get("size"),
             preview_id=preview_id,
-            deal_reference=data.get("dealReference"),
-            status=mutation_status(data),
         )
-        return data
 
     async def execute_working_order(
         self, preview_id: str, *, confirm: bool, wait: bool = True, timeout_s: float = 15.0
     ) -> dict[str, Any]:
         """Execute a previewed working order (SIDE EFFECT).
 
-        Sequence: guard -> preview kind -> preview -> build -> claim -> POST /workingorders ->
-        record -> increment -> confirm -> audit.
+        Sequence: guard -> preview kind -> preview -> build -> claim and count ->
+        POST /workingorders -> record -> confirm -> audit.
         """
         sm = get_session_manager()
         risk = get_risk_engine()
@@ -296,23 +361,16 @@ class TradingService:
         normalized = risk.get_preview(preview_id).normalized_request
         body = build_broker_request(normalized, include_order_fields=True)
         data = await _submit_claimed_order(risk, preview_id, "/workingorders", body, account)
-        risk.increment_order_count()
-        if wait and "dealReference" in data:
-            data["confirmation"] = await wait_for_confirmation(
-                data["dealReference"], timeout_s=timeout_s
-            )
-        data["active_account_id"] = account
-        audit_mutation(
+        return await _complete(
+            data,
             command="execute-order",
-            env=get_config().cap_env.value,
             account=account,
+            wait=wait,
+            timeout_s=timeout_s,
             epic=normalized.get("epic"),
             size=normalized.get("size"),
             preview_id=preview_id,
-            deal_reference=data.get("dealReference"),
-            status=mutation_status(data),
         )
-        return data
 
     async def close_position(
         self, deal_id: str, *, confirm: bool, wait: bool = True, timeout_s: float = 15.0
@@ -327,20 +385,10 @@ class TradingService:
         await sm.ensure_logged_in()
         account = sm.account_id
         risk.validate_execution_guards(confirm=confirm)
-        data = (await client.delete(f"/positions/{deal_id}", account=account)).json()
-        if wait and "dealReference" in data:
-            data["confirmation"] = await wait_for_confirmation(
-                data["dealReference"], timeout_s=timeout_s
-            )
-        data["active_account_id"] = account
-        audit_mutation(
-            command="close",
-            env=get_config().cap_env.value,
-            account=account,
-            deal_reference=data.get("dealReference"),
-            status=mutation_status(data),
+        data = _read_answer(await client.delete(f"/positions/{deal_id}", account=account))
+        return await _complete(
+            data, command="close", account=account, wait=wait, timeout_s=timeout_s
         )
-        return data
 
     async def cancel_order(
         self, deal_id: str, *, confirm: bool, wait: bool = True, timeout_s: float = 15.0
@@ -355,20 +403,10 @@ class TradingService:
         await sm.ensure_logged_in()
         account = sm.account_id
         risk.validate_execution_guards(confirm=confirm)
-        data = (await client.delete(f"/workingorders/{deal_id}", account=account)).json()
-        if wait and "dealReference" in data:
-            data["confirmation"] = await wait_for_confirmation(
-                data["dealReference"], timeout_s=timeout_s
-            )
-        data["active_account_id"] = account
-        audit_mutation(
-            command="cancel",
-            env=get_config().cap_env.value,
-            account=account,
-            deal_reference=data.get("dealReference"),
-            status=mutation_status(data),
+        data = _read_answer(await client.delete(f"/workingorders/{deal_id}", account=account))
+        return await _complete(
+            data, command="cancel", account=account, wait=wait, timeout_s=timeout_s
         )
-        return data
 
     async def amend_position(
         self,
@@ -417,21 +455,11 @@ class TradingService:
             remove_profit=remove_profit,
             close_price=close_price,
         )
-        data = (await client.put(f"/positions/{deal_id}", json=merged, account=account)).json()
-        if wait and "dealReference" in data:
-            data["confirmation"] = await wait_for_confirmation(
-                data["dealReference"], timeout_s=timeout_s
-            )
+        data = _read_answer(await client.put(f"/positions/{deal_id}", json=merged, account=account))
         data["amend_request"] = merged
-        data["active_account_id"] = account
-        audit_mutation(
-            command="amend-position",
-            env=get_config().cap_env.value,
-            account=account,
-            deal_reference=data.get("dealReference"),
-            status=mutation_status(data),
+        return await _complete(
+            data, command="amend-position", account=account, wait=wait, timeout_s=timeout_s
         )
-        return data
 
     async def amend_order(
         self,
@@ -487,18 +515,10 @@ class TradingService:
         merged = merge_amend_body(
             current, body, remove_stop=remove_stop, remove_profit=remove_profit
         )
-        data = (await client.put(f"/workingorders/{deal_id}", json=merged, account=account)).json()
-        if wait and "dealReference" in data:
-            data["confirmation"] = await wait_for_confirmation(
-                data["dealReference"], timeout_s=timeout_s
-            )
-        data["amend_request"] = merged
-        data["active_account_id"] = account
-        audit_mutation(
-            command="amend-order",
-            env=get_config().cap_env.value,
-            account=account,
-            deal_reference=data.get("dealReference"),
-            status=mutation_status(data),
+        data = _read_answer(
+            await client.put(f"/workingorders/{deal_id}", json=merged, account=account)
         )
-        return data
+        data["amend_request"] = merged
+        return await _complete(
+            data, command="amend-order", account=account, wait=wait, timeout_s=timeout_s
+        )
