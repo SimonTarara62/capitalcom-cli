@@ -103,8 +103,8 @@ class StateStore:
             raise CapitalCLIError(
                 ErrorCode.INTERNAL_ERROR,
                 f"State file cannot be read: {self.path} ({e.strerror or e}). "
-                "It records executed previews and today's order count, so nothing is done "
-                "without it. Make the file readable for your user.",
+                "It records executed previews and today's order count, so capctl stops "
+                "rather than treat it as empty. Make the file readable for your user.",
             ) from e
 
     def _write(self, data: dict[str, Any]) -> None:

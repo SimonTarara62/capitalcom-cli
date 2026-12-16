@@ -201,8 +201,11 @@ lock file named in it, provided no other capctl process is running.
 The state file exists, but your user may not read it, for example because
 capctl once ran with `sudo`. It records which previews were executed and how
 many orders were sent today, so capctl stops instead of starting from zero.
-Make the file yours again, for example with
-`sudo chown "$USER" ~/.config/capital-cli/state.json`.
+On macOS and Linux, make the folder yours again with
+`sudo chown -R "$USER" ~/.config/capital-cli`. On Windows, check the file's
+permissions and whether another program, such as a virus scanner, keeps it
+open. Commands that only read also stop, because the cached login is in the
+same file; with `CAP_PERSIST_SESSION=false` they do without it.
 
 ### Where is my state stored?
 Trade previews, the daily order counter, and (by default) the cached

@@ -23,7 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Taken for empty, it reset the daily order count, allowed a preview that was
   already executed to be claimed again, and was overwritten by the next write.
   Commands that need the state file now stop with "State file cannot be read".
-  A missing or damaged file still counts as empty.
+  A missing file, or one that is not valid JSON, still counts as empty.
 
 ## [0.8.1] - 2026-12-13
 
