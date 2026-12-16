@@ -1,0 +1,4 @@
+# Tool that verifies the attestations of the release files. Compile from inside ci/ (the age
+# limit comes from the environment, so no date lands in the header of the .txt file):
+#   UV_EXCLUDE_NEWER=2026-12-09T00:00:00Z uv pip compile --universal --python-version=3.12 --generate-hashes --output-file=requirements-verify.txt requirements-verify.in
+pypi-attestations

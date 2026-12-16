@@ -1,0 +1,116 @@
+name: Build
+
+# Reusable: builds the wheel and the sdist with pinned tools and checks the wheel installs.
+# Called by ci.yml (no tag) and by the release workflow (with the tag being released).
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: "Tag being released (for example v0.9.0); empty for a CI build"
+        type: string
+        default: ""
+        required: false
+    outputs:
+      kind:
+        description: "final or candidate when a tag is given; empty otherwise"
+        value: ${{ jobs.dist.outputs.kind }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  dist:
+    name: distribution
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      kind: ${{ steps.tag.outputs.kind }}
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A tag is checked against origin/main, so a release build needs the full history.
+          fetch-depth: ${{ inputs.release_tag == '' && 1 || 0 }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the build tools (pinned by hash)
+        run: python -m pip install --require-hashes -r ci/requirements-build.txt
+      - name: The tag matches every version carrier
+        id: tag
+        if: inputs.release_tag != ''
+        run: |
+          kind="$(python tools/release_tools.py check-tag "$RELEASE_TAG")"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+          echo "$RELEASE_TAG is a $kind release"
+      - name: Build the wheel and the sdist
+        run: python -m build --no-isolation
+      - name: Check the distribution metadata
+        run: python -m twine check --strict dist/*
+      - name: Checksums
+        run: |
+          mkdir -p release
+          python tools/release_tools.py sums dist/*.whl dist/*.tar.gz > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" release/SHA256SUMS
+          cat release/SHA256SUMS
+      - name: Release notes
+        if: inputs.release_tag != ''
+        run: |
+          mkdir -p meta
+          python tools/release_tools.py notes "${RELEASE_TAG#v}" > meta/release-notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: release/SHA256SUMS
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.release_tag != ''
+        with:
+          name: release-meta
+          path: meta/release-notes.md
+          if-no-files-found: error
+
+  # A separate job: it installs the newest releases the open ranges allow, so it must not share
+  # a machine with the files that are released.
+  smoke:
+    name: wheel smoke
+    needs: dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Install the wheel into a fresh environment
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install dist/*.whl
+      - name: Run it
+        run: |
+          "$RUNNER_TEMP/venv/bin/capctl" --version
+          "$RUNNER_TEMP/venv/bin/python" -c "from capital_cli.sdk import CapitalComApp, CapitalComConfig, RiskPolicy"

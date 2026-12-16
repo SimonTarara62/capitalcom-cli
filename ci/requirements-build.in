@@ -1,0 +1,7 @@
+# Tools that build and check the distribution. Compile from inside ci/ (the age limit comes from
+# the environment, so no date lands in the header of the .txt file):
+#   UV_EXCLUDE_NEWER=2026-12-09T00:00:00Z uv pip compile --universal --python-version=3.12 --generate-hashes --output-file=requirements-build.txt requirements-build.in
+build
+setuptools
+twine
+wheel
