@@ -1,5 +1,7 @@
+import io
 import json
 
+import pytest
 from rich.console import Console
 
 from capital_cli.cli.output import Output
@@ -48,3 +50,31 @@ def test_bool_formatting():
     assert _fmt(True) == "✓"
     assert _fmt(False) == "✗"
     assert _fmt(None) == "-"
+
+
+BROKER_TEXT = "HTTP 500: [/confirms/ref] [planned] :gold: \\"
+
+
+def _wide() -> Output:
+    out = Output(json_mode=False)
+    out.console = out.err = Console(record=True, width=200, file=io.StringIO())
+    return out
+
+
+@pytest.mark.parametrize(
+    "show",
+    [
+        lambda out: out.record({BROKER_TEXT: BROKER_TEXT}),
+        lambda out: out.record({"confirmation": {"message": "[/x] [planned] :gold:"}}),
+        lambda out: out.rows([{"message": BROKER_TEXT}], ["message"]),
+        lambda out: out.error("UPSTREAM_ERROR", BROKER_TEXT),
+        lambda out: out.note(BROKER_TEXT),
+        lambda out: out.success(BROKER_TEXT),
+    ],
+    ids=["record", "record_dict", "rows", "error", "note", "success"],
+)
+def test_text_from_the_broker_is_shown_as_it_is(show):
+    out = _wide()
+    show(out)
+    text = _capture(out)
+    assert "[planned] :gold:" in text and "[/" in text

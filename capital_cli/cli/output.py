@@ -10,6 +10,7 @@ from typing import Any
 
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 
 def resolve_no_color(flag: bool = False) -> bool:
@@ -37,7 +38,11 @@ def _fmt(value: Any) -> str:
 
 
 class Output:
-    """Renders command results either as Rich tables or as JSON."""
+    """Renders command results either as Rich tables or as JSON.
+
+    Values and messages are printed as ``Text``: they can hold text from the broker, and
+    Rich would take ``[...]`` in it for markup (and fail on ``[/...]``).
+    """
 
     def __init__(
         self,
@@ -68,7 +73,7 @@ class Output:
         table.add_column("Field", style="bold cyan", no_wrap=True)
         table.add_column("Value")
         for key, value in payload.items():
-            table.add_row(str(key), _fmt(value))
+            table.add_row(Text(str(key)), Text(_fmt(value)))
         self.console.print(table)
 
     def rows(
@@ -93,7 +98,7 @@ class Output:
         for col in columns:
             table.add_column(col)
         for item in items:
-            table.add_row(*[_fmt(item.get(col)) for col in columns])
+            table.add_row(*[Text(_fmt(item.get(col))) for col in columns])
         self.console.print(table)
 
     def json_line(self, payload: Any) -> None:
@@ -122,15 +127,15 @@ class Output:
                 flush=True,
             )
         else:
-            self.err.print(f"[bold red]Error[/] [dim]({code})[/]: {message}")
+            self.err.print(f"[bold red]Error[/] [dim]({code})[/]:", Text(message))
 
     def note(self, message: str) -> None:
         if not self.json_mode:
-            self.err.print(f"[dim]{message}[/]")
+            self.err.print(Text(message, style="dim"))
 
     def success(self, message: str) -> None:
         if not self.json_mode:
-            self.err.print(f"[green]✓[/] {message}")
+            self.err.print("[green]✓[/]", Text(message))
 
     def banner_live(self) -> None:
         """Loud stderr banner before a live (real-money) action."""

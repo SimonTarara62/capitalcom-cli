@@ -45,14 +45,17 @@ Or point at a file with `--env-file /path/to/.env`.
 Branch on them directly:
 
 ```bash
-capctl --json trade execute-position "$PREVIEW" --yes
+RESULT=$(capctl --json trade execute-position "$PREVIEW" --yes)
 case $? in
-  0) echo filled ;;
+  0) printf '%s\n' "$RESULT" | jq -r .confirmation.status ;;  # ACCEPTED, REJECTED or TIMEOUT (unknown)
   4) echo "blocked by safety policy" ;;
   5) echo "auth problem" ;;
-  7) echo "broker/upstream error" ;;
+  7) echo "broker error — check positions and orders before you send it again" ;;
 esac
 ```
+
+For a command that changes something, 0 means that the request was sent. What became of
+it is in the confirmation (see [below](#safe-retries--ambiguous-confirmations)).
 
 ## Previews, amends and streams in scripts
 
@@ -82,8 +85,14 @@ esac
 A confirmation result of `{"status": "TIMEOUT"}` (from `execute-position`,
 `execute-order`, `close`, `cancel`, or `amend-*` with `--wait`) is **ambiguous**:
 the request may have reached the broker and the order may have landed — capctl
-simply stopped waiting for the confirmation. There is **no broker idempotency
-key**, so blindly re-running `execute-*` can place a **duplicate** order.
+has no confirmation of it. There is **no broker idempotency key**, so blindly
+re-running `execute-*` can place a **duplicate** order.
+
+`TIMEOUT` is also the status when the confirmation, or the broker's answer to the
+request, could not be read (a rate limit, a lost session, an invalid answer), or the
+answer has no deal reference. The confirmation then has an `error` with `code` and
+`message`, and the command still exits with 0. If the result has a `dealReference`,
+`capctl trade confirm <dealReference>` reads the confirmation later.
 
 On TIMEOUT, an automation or agent MUST reconcile before retrying:
 
@@ -103,6 +112,11 @@ preview. If it names a deal reference, the broker accepted the request for
 processing; the confirmation can still report a rejection, so check
 `capctl trade positions` / `capctl trade orders` (or the confirmation) for the
 outcome.
+
+A command that fails because no complete answer arrived, or with an HTTP 5xx, exits
+with 7, and its message says that the broker **may have processed** the request.
+Reconcile in the same way. Every order counts towards `CAP_MAX_ORDERS_PER_DAY` unless
+it was certainly refused, so one that failed without an answer counts as well.
 
 The same applies to `close`/`cancel`/`amend-*`: re-check `trade positions` /
 `trade orders` to see whether the mutation already took effect.
