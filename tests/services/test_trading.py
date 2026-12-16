@@ -78,6 +78,8 @@ class _FakeSession:
 
 
 class _FakePreview:
+    account_id = None
+
     def __init__(self, normalized: dict[str, Any]) -> None:
         self.normalized_request = normalized
 
@@ -270,6 +272,7 @@ async def test_execute_position_happy_path(wired):
     assert post[1] == "/positions"
     assert post[2]["json"] == {"epic": "GOLD", "direction": "BUY", "size": 1.0}
     assert post[2]["rate_limit_type"] == "trading"
+    assert post[2]["account"] == "ACC1"
     assert risk.increment_calls == 1
     assert risk.events == ["guard", "GET", "limit", "claim", "POST", "record", "increment"]
     assert risk.claimed == ["PV1"]
@@ -319,6 +322,7 @@ async def test_execute_working_order_happy_path(wired):
     assert post[0] == "POST"
     assert post[1] == "/workingorders"
     assert post[2]["rate_limit_type"] == "trading"
+    assert post[2]["account"] == "ACC1"
     assert post[2]["json"]["type"] == "LIMIT"
     assert post[2]["json"]["level"] == 1900.0
     assert risk.increment_calls == 1
@@ -350,7 +354,7 @@ async def test_close_position_happy_path(wired):
     client, _, _ = wire(risk=risk, responses={"/positions/D1": {"dealReference": "o_c"}})
     out = await TradingService().close_position("D1", confirm=True, timeout_s=20.0)
     assert risk.guard_calls == [{"confirm": True, "preview_id": None}]
-    assert client.calls[0] == ("DELETE", "/positions/D1", {})
+    assert client.calls[0] == ("DELETE", "/positions/D1", {"account": "ACC1"})
     assert confirmed == [("o_c", 20.0)]
     assert out["active_account_id"] == "ACC1"
     assert audited[0]["command"] == "close"
@@ -375,7 +379,7 @@ async def test_cancel_order_happy_path(wired):
     risk = _FakeRisk()
     client, _, _ = wire(risk=risk, responses={"/workingorders/D2": {"dealReference": "o_z"}})
     await TradingService().cancel_order("D2", confirm=True)
-    assert client.calls[0] == ("DELETE", "/workingorders/D2", {})
+    assert client.calls[0] == ("DELETE", "/workingorders/D2", {"account": "ACC1"})
     assert audited[0]["command"] == "cancel"
     assert audited[0]["deal_reference"] == "o_z"
 

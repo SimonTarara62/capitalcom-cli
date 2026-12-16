@@ -104,6 +104,20 @@ them as `exc.details["failed_checks"]`). Fix the cause and run a new `trade prev
 Error code `PREVIEW_ACCOUNT_MISMATCH`. Switch back to account A, or create a new
 preview on the account you are using.
 
+### "This request was made for account A, but the active account is now B"
+Error code `PREVIEW_ACCOUNT_MISMATCH`. The account was switched while a request that
+changes something (an order, close, cancel or amend, for example) was being
+prepared, so the broker did not process it. This happens in programs that use the
+SDK and do both at once. Switch back to account A and repeat the request; a preview
+can still be executed.
+
+### "The remembered account B could not be selected"
+`capctl session switch` or `session login --account` chose account B earlier, and the
+broker refuses it now (`error.invalid.accountId`, for example because the account was
+closed). Every command that logs in stops, so that nothing runs on another account by
+accident. Choose another account with `capctl session login --account ID` (SDK:
+`app.session.login(account_id=...)`), or forget it with `capctl session logout`.
+
 ### Exit 2: "Preview ... is a working-order preview. Execute it as a working order."
 Error code `INVALID_REQUEST`. The preview was made with `trade preview-order`;
 run `trade execute-order` with it. Nothing was sent and the preview is still

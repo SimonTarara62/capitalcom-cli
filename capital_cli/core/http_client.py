@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from typing import Any
 
 import httpx
@@ -10,9 +11,16 @@ import httpx
 from capital_cli import __version__
 
 from .config import get_config
-from .errors import RateLimitedError, SessionError, UpstreamError, redact_secrets
+from .errors import (
+    AccountChangedError,
+    RateLimitedError,
+    SessionError,
+    UpstreamError,
+    redact_secrets,
+)
 from .models import SessionTokens
 from .rate_limit import get_rate_limiter
+from .utils import PerLoop
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +59,27 @@ def _auth_error(response: httpx.Response) -> SessionError:
     return SessionError(message, code="AUTH_FAILED", details=details)
 
 
+class _ChangesOnTheirWay:
+    """Counts requests that change something and are sent but not answered yet."""
+
+    def __init__(self) -> None:
+        self._count = 0
+        self._none = asyncio.Event()
+        self._none.set()
+
+    def __enter__(self) -> None:
+        self._count += 1
+        self._none.clear()
+
+    def __exit__(self, *_: object) -> None:
+        self._count -= 1
+        if not self._count:
+            self._none.set()
+
+    async def wait_for_none(self) -> None:
+        await self._none.wait()
+
+
 class CapitalClient:
     """HTTP client for Capital.com REST API."""
 
@@ -62,6 +91,7 @@ class CapitalClient:
         self._relogin: Callable[..., Awaitable[None]] | None = None
         self._session_gate: Callable[[], Awaitable[None]] | None = None
         self._active_account: Callable[[], str | None] | None = None
+        self._changes_on_their_way = PerLoop(_ChangesOnTheirWay)
 
     def set_relogin(self, callback: Callable[..., Awaitable[None]]) -> None:
         """Register an async callback used to force a re-login on auth expiry.
@@ -83,12 +113,15 @@ class CapitalClient:
         """Register the session manager's hooks.
 
         ``gate`` is awaited before every request except the session calls
-        themselves (login, switch, logout): it returns once no login is in
-        flight, so a request never goes out on a new session that has not been
-        switched to its account yet. ``account`` returns the active account id.
+        themselves (login, switch, logout): it returns once no login or account
+        switch is in flight, so a request never goes out on a session that has not
+        been switched to its account yet. ``account`` returns the active account id.
         """
         self._session_gate = gate
         self._active_account = account
+
+    def _active(self) -> str | None:
+        return self._active_account() if self._active_account else None
 
     def _get_client(self) -> httpx.AsyncClient:
         """Get or create HTTP client."""
@@ -156,9 +189,14 @@ class CapitalClient:
         rate_limit_type: str = "global",
         retry_on_auth_error: bool = True,
         max_retries: int = 3,
+        account: str | None = None,
     ) -> httpx.Response:
         """
         Make HTTP request with rate limiting and error handling.
+
+        A request that changes something (any method but GET, ``/session`` excepted)
+        belongs to one account: ``account``, or the account active when this is called.
+        It is sent only while that account is active.
 
         Args:
             method: HTTP method
@@ -169,6 +207,7 @@ class CapitalClient:
             retry_on_auth_error: Whether to re-login and retry once on an auth error
                 (GET: 401/403; other methods: 401 only, never on /session)
             max_retries: Max retries for safe operations (GETs)
+            account: Account a request that changes something was made for
 
         Returns:
             HTTP response
@@ -176,7 +215,14 @@ class CapitalClient:
         Raises:
             UpstreamError: On HTTP errors
             SessionError: On auth errors
+            AccountChangedError: Another account became active; the request was not processed
         """
+        is_get = method.upper() == "GET"
+        session_call = not is_get and path.rstrip("/") == "/session"
+        changes = not is_get and not session_call
+        if account is None:
+            account = self._active()
+
         # Acquire rate limit token
         if rate_limit_type == "session":
             acquired = await self.rate_limiter.acquire_session()
@@ -196,26 +242,35 @@ class CapitalClient:
 
         self._log_request(method, url, json=json, params=params)
 
-        is_get = method.upper() == "GET"
         attempt = 0
         auth_retried = False
-        session_call = not is_get and path.rstrip("/") == "/session"
         while True:
-            if self._session_gate is not None and not session_call:
-                await self._session_gate()
+            if not session_call:
+                if self._session_gate is not None:
+                    await self._session_gate()
+            elif method.upper() == "PUT":
+                # An account switch: what was sent before it is still meant for the old
+                # account. The gate holds back new requests meanwhile.
+                await self._changes_on_their_way.get().wait_for_none()
             # What this attempt is sent with (no await between here and the send
             # being scheduled, so tokens and account belong together).
             sent_tokens = self.session_tokens
-            sent_account = self._active_account() if self._active_account else None
+            sent_account = self._active()
+            if changes and self._active_account is not None:
+                if account is None:
+                    account = sent_account
+                elif sent_account != account:
+                    raise AccountChangedError(account, sent_account)
             headers = self._get_auth_headers()
             try:
-                response = await client.request(
-                    method=method,
-                    url=url,
-                    json=json,
-                    params=params,
-                    headers=headers,
-                )
+                with self._changes_on_their_way.get() if changes else nullcontext():
+                    response = await client.request(
+                        method=method,
+                        url=url,
+                        json=json,
+                        params=params,
+                        headers=headers,
+                    )
             except (httpx.TimeoutException, httpx.ConnectError) as e:
                 attempt += 1
                 logger.warning(f"Request timeout/error (attempt {attempt}/{max_retries}): {e}")
@@ -333,6 +388,7 @@ class CapitalClient:
         *,
         json: dict[str, Any] | None = None,
         rate_limit_type: str = "global",
+        account: str | None = None,
     ) -> httpx.Response:
         """Make POST request."""
         return await self.request(
@@ -341,23 +397,28 @@ class CapitalClient:
             json=json,
             rate_limit_type=rate_limit_type,
             max_retries=1,  # No retries for POSTs
+            account=account,
         )
 
-    async def put(self, path: str, *, json: dict[str, Any] | None = None) -> httpx.Response:
+    async def put(
+        self, path: str, *, json: dict[str, Any] | None = None, account: str | None = None
+    ) -> httpx.Response:
         """Make PUT request."""
         return await self.request(
             "PUT",
             path,
             json=json,
             max_retries=1,  # No retries for PUTs
+            account=account,
         )
 
-    async def delete(self, path: str) -> httpx.Response:
+    async def delete(self, path: str, *, account: str | None = None) -> httpx.Response:
         """Make DELETE request."""
         return await self.request(
             "DELETE",
             path,
             max_retries=1,  # No retries for DELETEs
+            account=account,
         )
 
 

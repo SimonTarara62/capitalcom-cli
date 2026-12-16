@@ -24,6 +24,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   already executed to be claimed again, and was overwritten by the next write.
   Commands that need the state file now stop with "State file cannot be read".
   A missing file, or one that is not valid JSON, still counts as empty.
+- **An order can no longer land on another account when the account is switched
+  at the same moment.** This concerns programs that do both at once with the SDK;
+  a single `capctl` command does not. A switch between the account check and the
+  order moved the order to the new account without an error. Every request that
+  changes something (orders, closes, cancels, amends, watchlists, preferences) now
+  belongs to the account it was made for. If another account is active when it
+  would be sent, it is refused with `PREVIEW_ACCOUNT_MISMATCH` (SDK:
+  `AccountChangedError`, a `PreviewError`), the broker does not process it, and a
+  preview can still be used. This is also the code when the account changed before
+  a request could be sent again after a 401 (before: `AUTH_FAILED`). A switch first
+  waits for such requests that are already on their way, and other requests wait
+  for the switch. The result and the audit log name the account the request was
+  sent on.
+- **An account switch without a clear answer no longer leaves the wrong account on
+  record.** After a timeout, a dropped connection or a server error the broker may
+  have switched, while `capctl` went on with the old account, also in the next
+  command. The next request now logs in again and selects the remembered account.
+- **`session login --account ID` on a session that is still valid selects and
+  remembers the account.** Before, it did nothing, and the next command ran on the
+  account remembered earlier.
+- **A remembered account that the broker refuses is named in the error,** with the
+  ways out. Before, the next command went on with the broker's default account.
 
 ## [0.8.1] - 2026-12-13
 

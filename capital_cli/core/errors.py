@@ -219,6 +219,24 @@ class PreviewError(CapitalCLIError):
         super().__init__(code, message, details)
 
 
+class AccountChangedError(PreviewError):
+    """A request that changes something was made for another account than the active one.
+
+    Raised before the request is sent, or before it is sent again after a 401, so the
+    broker did not process it. Its code is ``PREVIEW_ACCOUNT_MISMATCH``, also for
+    requests without a preview (close, cancel, amend).
+    """
+
+    def __init__(self, account: str, active: str | None) -> None:
+        now = f"the active account is now {active}" if active else "no account is active now"
+        super().__init__(
+            f"This request was made for account {account}, but {now}. The broker did not "
+            f"process it. Switch back to account {account} to repeat it.",
+            code=ErrorCode.PREVIEW_ACCOUNT_MISMATCH,
+            details={"account_id": account, "active_account_id": active},
+        )
+
+
 # ============================================================
 # Error Helper Functions
 # ============================================================

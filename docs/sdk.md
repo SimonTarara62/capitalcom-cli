@@ -113,13 +113,18 @@ and counts as done.
   first. If that cannot be done or confirmed, the call raises `SessionError`
   with code `AUTH_FAILED` and the request is not sent again — a retried trade
   never lands on another account. `/session` itself (login, switch, logout) is
-  never retried. "The account that was active before" is the one active when
-  the request was sent; if the account was switched while the request was in
-  flight, the call fails instead of being retried.
-- **Concurrent requests.** While a login is in flight (new session, then the
-  switch to the pinned or selected account) other requests wait, so nothing is
-  sent on a session that is not on its account yet. Requests that fail together
-  share one new session instead of logging in once each.
+  never retried. If the account was switched meanwhile, the call raises
+  `AccountChangedError` (code `PREVIEW_ACCOUNT_MISMATCH`) instead.
+- **Concurrent requests.** While a login or an account switch is in flight, other
+  requests wait, so nothing is sent on a session that is not on its account yet.
+  A switch first waits until requests that change something and are already on
+  their way have been answered. Requests that fail together share one new session
+  instead of logging in once each.
+- **A switch without a clear answer.** When a switch fails with a timeout, a
+  dropped connection or a server error, or is cancelled, the broker may have
+  switched. The session is then not used any more: the next service call logs in
+  again and selects the pinned or remembered account. To repeat the switch, call
+  `app.session.ensure_logged_in()` first.
 - **Login failures** keep the broker's code: the message ends with it, and
   `exc.details["broker_error_code"]` holds it (`error.invalid.api.key`: the key
   does not exist or is paused, and a rejected key is not checked again for up to
@@ -202,12 +207,21 @@ Executing a preview that did not pass raises `PreviewError` with code
 `PREVIEW_CHECKS_FAILED`; its message lists the failed checks and
 `details["failed_checks"]` holds them as `{"check", "message"}` dicts.
 Executing on another account than the preview's raises `PreviewError` with code
-`PREVIEW_ACCOUNT_MISMATCH`. The check uses the account this process believes is
-active: a process that shares a cached session with another process that
-switches account cannot see that switch, so re-check the account (for example
-with `app.session.details()`) before executing. Expired previews are pruned from
-the state file whenever a preview is saved; executed ones are kept for 24 hours
-(or the preview lifetime, if that is longer).
+`PREVIEW_ACCOUNT_MISMATCH`.
+
+Every request that changes something belongs to the account that was active when
+you made it; an execute belongs to its preview's account. If your program switches
+account before the request is sent, it is refused with the same code
+(`AccountChangedError`, a `PreviewError`). The broker did not process it, and a
+preview can be executed after switching back.
+
+Both checks use the account this process believes is active: a process that shares
+a cached session with another process that switches account cannot see that switch,
+so re-check the account (for example with `app.session.details()`) before
+executing.
+
+Expired previews are pruned from the state file whenever a preview is saved;
+executed ones are kept for 24 hours (or the preview lifetime, if that is longer).
 
 Working orders follow the same shape with `PreviewWorkingOrderRequest` →
 `app.trading.preview_working_order(...)` → `app.trading.execute_working_order(preview_id, confirm=True)`.
@@ -388,6 +402,8 @@ raw API responses.
   `CapitalComApp(config=...)` makes that config the global the services and risk
   engine read, and rebuilds the dependent singletons against it. It is not
   scoped to that one instance.
+- **One running event loop at a time.** Calling `asyncio.run()` several times in a
+  row is fine; using the app from several threads with a loop each is not.
 - `__aexit__` closes the shared HTTP client but deliberately does **not** log
   out, so the cached session can be reused across back-to-back runs.
 
