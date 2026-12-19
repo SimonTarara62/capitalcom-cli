@@ -5,10 +5,18 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from typer.testing import CliRunner
 
+from capital_cli.core import session as session_mod
+
 
 @pytest.fixture
 def runner() -> CliRunner:
     return CliRunner()
+
+
+# The mark of a saved session is a deliberately slow hash (about 30 ms). Hundreds of tests
+# make one, so they use fewer rounds; test_session_owner.py checks the real number.
+MARK_ROUNDS_AS_SHIPPED = session_mod._MARK_ROUNDS
+session_mod._MARK_ROUNDS = 1_000
 
 
 @pytest.fixture(autouse=True)

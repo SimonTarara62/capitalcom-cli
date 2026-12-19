@@ -8,7 +8,7 @@ from capital_cli.core import session as session_mod
 from capital_cli.core.models import SessionTokens
 
 OWNER = session_mod.session_owner("demo", "id@example.com")
-# What a record saved with the key and password of these tests carries.
+# What a record saved with the API key of these tests carries.
 MARK = session_mod.api_key_mark(OWNER, "k")
 
 

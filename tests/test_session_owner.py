@@ -169,14 +169,59 @@ async def test_nothing_made_from_the_password_is_saved(run):
 
 
 def test_api_key_mark_tells_keys_and_logins_apart():
-    import hashlib
-
     mark = session_mod.api_key_mark
     marks = {mark(owner, key) for owner in ("demo:1", "live:1") for key in ("k", "K", "k2", "")}
     assert len(marks) == 8 and all(len(m) == 16 for m in marks)
-    # Not the plain hash of the key, which could be compared with one from elsewhere.
-    assert mark("demo:1", "k") != hashlib.sha256(b"k").hexdigest()[:16]
     assert mark("demo:1", "k\udcff")  # a value read from undecodable bytes
+
+
+def test_api_key_mark_is_no_single_fast_hash_of_the_key():
+    """Whoever has the state file could try out keys against one, millions a second."""
+    import hashlib
+    import hmac
+
+    owner, key = "demo:1", "k"
+    texts = [key, f"{owner}\0{key}", f"capctl saved session\0{owner}\0{key}", f"{owner}{key}"]
+    fast = {hashlib.sha256(t.encode()).hexdigest()[:16] for t in texts}
+    fast |= {hmac.new(key.encode(), t.encode(), hashlib.sha256).hexdigest()[:16] for t in texts}
+    fast |= {hmac.new(t.encode(), key.encode(), hashlib.sha256).hexdigest()[:16] for t in texts}
+    assert session_mod.api_key_mark(owner, key) not in fast
+
+
+def test_the_mark_is_slow_as_shipped(monkeypatch):
+    import time
+
+    from tests.conftest import MARK_ROUNDS_AS_SHIPPED
+
+    assert MARK_ROUNDS_AS_SHIPPED >= 100_000
+    quick = session_mod.api_key_mark("demo:1", "k")
+    monkeypatch.setattr(session_mod, "_MARK_ROUNDS", MARK_ROUNDS_AS_SHIPPED)
+    started = time.perf_counter()
+    assert session_mod.api_key_mark("demo:1", "k") != quick  # the rounds are really used
+    assert time.perf_counter() - started > 0.002  # a single hash takes a millionth of a second
+
+
+async def test_the_mark_is_made_once_and_only_for_a_saved_session(run, monkeypatch):
+    """It is slow on purpose, so a process pays for it once, and not at all without the file."""
+    made = []
+    real = session_mod.api_key_mark
+    monkeypatch.setattr(session_mod, "api_key_mark", lambda *args: made.append(args) or real(*args))
+
+    first = run()
+    assert made == []  # nothing saved yet: nothing to compare
+    await _choose(first, "B")
+    await first.switch_account("A")
+    assert len(made) == 1
+
+    made.clear()
+    again = run()
+    await again.switch_account("B")
+    assert again.tokens is not None and len(made) == 1
+
+    made.clear()
+    _env(monkeypatch, run.file.parent, persist=False)
+    await _sm(_Client("A")).ensure_logged_in()
+    assert made == []
 
 
 # ----- the one record of versions up to 0.8.1, which may still use the same file -----

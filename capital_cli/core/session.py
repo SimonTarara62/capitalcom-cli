@@ -47,15 +47,24 @@ def session_owner(env: str, identifier: str) -> str:
     return f"{env}:{login[:16]}"
 
 
+# Rounds of the hash behind ``api_key_mark``: about 30 ms on a laptop, once per process.
+_MARK_ROUNDS = 100_000
+
+
 def api_key_mark(owner: str, api_key: str) -> str:
     """Tells whether a saved session was made with this API key.
 
-    A shortened hash of the key together with the owner. Nothing made from the password
-    is saved: with the API key at hand, which every request carries, such a value could
-    be used to try out passwords.
+    A shortened, deliberately slow hash (PBKDF2-HMAC-SHA-256) of the key, salted with the
+    owner: whoever has the state file can try out keys against it only slowly. Nothing
+    made from the password is saved at all: with the API key at hand, which every request
+    carries, such a value could be used to try out passwords.
     """
-    text = f"capctl saved session\0{owner}\0{api_key}"
-    return hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()[:16]
+
+    def raw(text: str) -> bytes:
+        return text.encode("utf-8", "backslashreplace")
+
+    salt = raw(f"capctl saved session\0{owner}")
+    return hashlib.pbkdf2_hmac("sha256", raw(api_key), salt, _MARK_ROUNDS, dklen=8).hex()
 
 
 class SessionManager:
@@ -86,7 +95,7 @@ class SessionManager:
         self._account_switch_listeners: list[Callable[[], Awaitable[None]]] = []
         self._state = get_state_store()
         self._owner = session_owner(self.config.cap_env.value, self.config.cap_identifier)
-        self._made_with = api_key_mark(self._owner, self.config.cap_api_key)
+        self._mark: str | None = None  # see _made_with
         if self.config.cap_persist_session:
             self._restore_session()
 
@@ -110,6 +119,12 @@ class SessionManager:
     def _active_account(self) -> str | None:
         return self.account_id
 
+    def _made_with(self) -> str:
+        """The mark of this process's API key, made when a saved session first needs it."""
+        if self._mark is None:
+            self._mark = api_key_mark(self._owner, self.config.cap_api_key)
+        return self._mark
+
     def _restore_session(self) -> None:
         """Adopt cached tokens from the state file if present and not expired."""
         cached = self._state.load_session(self._owner)
@@ -128,7 +143,7 @@ class SessionManager:
             # Made with another API key (or by a version that did not say): only a login
             # with the current key may act for it. The record stays; the next login
             # replaces it, and the process that made it may still be using it.
-            if cached.get("made_with") != self._made_with:
+            if cached.get("made_with") != self._made_with():
                 return
             if tokens.is_expired():
                 if not self.selected_account_id:
@@ -158,7 +173,7 @@ class SessionManager:
             last_used_at=last_used_at.isoformat(),
             account_id=self.account_id,
             selected_account_id=self.selected_account_id,
-            made_with=self._made_with,
+            made_with=self._made_with(),
         )
 
     def _forget_tokens(self) -> None:
