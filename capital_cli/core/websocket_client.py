@@ -8,7 +8,8 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 import websockets
-from websockets.asyncio.client import ClientConnection
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import InvalidStatus
 
 from .config import get_config
 from .errors import ErrorCode, SessionError, UpstreamError
@@ -31,6 +32,18 @@ WS_PING_INTERVAL_S = 60.0
 CLOSE_CODE_SESSION_REVOKED = 1008
 CLOSE_REASON_SESSION_REVOKED = "session revoked"
 INVALID_SESSION_TOKEN = "error.invalid.session.token"
+
+
+class _Connect(connect):
+    """``websockets.connect`` that does not follow a redirect.
+
+    The handshake carries the session tokens, and recent versions of the library follow
+    a redirect to another host with them: they only leave out the headers they know to
+    hold credentials, and ours are not among them.
+    """
+
+    def process_redirect(self, exc: Exception) -> Exception | str:
+        return exc
 
 
 class _SessionRevoked(Exception):
@@ -154,7 +167,7 @@ class WebSocketClient:
             logger.info(f"Connecting to WebSocket: {ws_url}")
 
             # Connect with authentication headers
-            self._ws = await websockets.connect(
+            self._ws = await _Connect(
                 ws_url,
                 additional_headers={
                     "CST": tokens.cst,
@@ -169,6 +182,13 @@ class WebSocketClient:
 
         except Exception as e:
             logger.error(f"WebSocket connection failed: {e}")
+            if isinstance(e, InvalidStatus) and 300 <= e.response.status_code < 400:
+                answered = e.response.status_code
+                raise UpstreamError(
+                    f"Failed to connect to WebSocket: HTTP {answered}: the answer is a "
+                    "redirect, which is not followed.",
+                    status_code=answered,
+                ) from e
             raise UpstreamError(f"Failed to connect to WebSocket: {e}") from e
 
     async def close(self) -> None:
