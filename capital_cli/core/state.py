@@ -18,7 +18,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -200,8 +200,8 @@ class StateStore:
     # ----- daily order counter -----
 
     def get_order_count(self, date: str) -> int:
-        counter = self._read().get("order_counter", {})
-        return counter.get("count", 0) if counter.get("date") == date else 0
+        """Orders counted so far for a caller whose day is ``date`` (see ``_counted``)."""
+        return _counted(self._read(), date)[1]
 
     def increment_order_count(self, date: str, *, by: int = 1) -> None:
         with self._locked():
@@ -266,12 +266,42 @@ def _from_old_session(data: dict[str, Any], owner: str) -> dict[str, Any] | None
     }
 
 
+def _counted(data: dict[str, Any], date: str) -> tuple[str, int]:
+    """The day the counter stands on for a caller whose day is ``date``, and its count.
+
+    A caller takes its day first and may get the state file only after midnight UTC, when
+    another process has started the counter of the next day. Its own day is over then: it
+    reads and counts on the next day. A counter of any other day counts as none, as does
+    one that cannot be read; a clock that was once wrong must not keep the count for good.
+    """
+    counter = data.get("order_counter")
+    if not isinstance(counter, dict):
+        return date, 0
+    stored, count = counter.get("date"), counter.get("count", 0)
+    if not isinstance(stored, str) or not isinstance(count, int):
+        return date, 0
+    if stored == date or stored == _next_day(date):
+        return stored, count
+    return date, 0
+
+
+def _next_day(date: str) -> str | None:
+    try:
+        day = datetime.strptime(date, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    return (day + timedelta(days=1)).isoformat()
+
+
 def _add_orders(data: dict[str, Any], date: str, by: int) -> None:
-    """Add ``by`` orders to the day's counter; an order is never taken off another day's."""
-    counter = data.get("order_counter", {})
-    count = counter.get("count", 0) if counter.get("date") == date else 0
-    if by > 0 or count > 0:
-        data["order_counter"] = {"date": date, "count": count + by}
+    """Add ``by`` orders to the counter of the caller's day (see ``_counted``).
+
+    An order is never taken off another day's count. One that was counted on the next
+    day, because its own day was over, therefore stays counted when it is released.
+    """
+    day, count = _counted(data, date)
+    if by > 0 or (count > 0 and day == date):
+        data["order_counter"] = {"date": day, "count": count + by}
 
 
 def _parse_preview(raw: Any) -> PreviewResult | None:

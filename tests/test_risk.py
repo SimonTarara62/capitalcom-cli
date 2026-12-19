@@ -394,6 +394,32 @@ def test_order_counts_on_the_day_it_was_claimed_for(tmp_path, mode):
     assert engine.state.get_order_count("2000-01-01") == 0
 
 
+@pytest.mark.parametrize("mode", ["block", "allow"])
+def test_order_claimed_for_a_day_that_is_over_counts_on_the_new_day(tmp_path, mode):
+    """It took its day before midnight UTC and got the state file after it."""
+    engine = _claim_engine(tmp_path, mode)
+    pid = _saved_preview(engine)
+    engine.state.increment_order_count("2000-01-02")
+    engine.state.increment_order_count("2000-01-02")
+    engine.claim_preview(pid, count_on="2000-01-01")
+    assert engine.state.get_order_count("2000-01-02") == 3
+    # Released for the day it asked for: which day it was counted on is not known.
+    engine.release_preview_claim(pid, counted_on="2000-01-01")
+    assert engine.state.get_order_count("2000-01-02") == 3
+
+
+def test_daily_limit_check_of_a_day_that_is_over_sees_the_new_day(tmp_path, monkeypatch):
+    from capital_cli.core import risk
+
+    engine = _claim_engine(tmp_path)
+    engine.config.cap_max_orders_per_day = 2
+    engine.state.increment_order_count("2000-01-02")
+    engine.state.increment_order_count("2000-01-02")
+    monkeypatch.setattr(risk, "order_day", lambda: "2000-01-01")
+    check = engine._check_daily_limit()
+    assert not check.passed and "2/2" in check.message
+
+
 def test_allow_mode_writes_no_claim(tmp_path):
     engine = _claim_engine(tmp_path, "allow")
     pid = _saved_preview(engine)

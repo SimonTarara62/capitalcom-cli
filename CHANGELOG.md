@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- **An order sent around midnight UTC no longer resets the day's order count.** An
+  order takes its day before it waits for the state file. When midnight UTC passed
+  meanwhile and another capctl process had already counted orders of the new day,
+  the late order replaced that count with a count of 1 for the day before, and the new
+  day started again from zero: `CAP_MAX_ORDERS_PER_DAY` could be exceeded. Such an
+  order now counts on the new day, and a limit check from just before midnight reads
+  the new day's count. If that order is then certainly refused, it stays counted.
+
 ## [0.8.2] - 2026-12-19
 
 Fixes for orders, accounts and identifiers, and a new release pipeline. Two entries
