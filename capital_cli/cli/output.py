@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import codecs
+import contextlib
 import json
 import os
 import sys
@@ -26,6 +28,89 @@ def resolve_no_color(flag: bool = False) -> bool:
     return False
 
 
+def _json_escape(error: UnicodeEncodeError) -> str:
+    """The characters that could not be encoded, as JSON escapes them.
+
+    Halves of a pair that stand next to each other come out as that pair, as they do
+    from ``json.dumps``. The broker's JSON cannot hold them that way.
+    """
+    units = error.object[error.start : error.end].encode("utf-16-be", "surrogatepass")
+    return "".join(f"\\u{units[i]:02x}{units[i + 1]:02x}" for i in range(0, len(units), 2))
+
+
+_ESCAPE = "capctl-json-escape"
+# Error handlers that write every character in some way. A stream that has one of them
+# could always be written and is left as it is.
+_NEVER_RAISE = frozenset(
+    {"backslashreplace", "replace", "ignore", "xmlcharrefreplace", "namereplace"}
+)
+
+
+def _escaping_after(own: str) -> str:
+    """Name of an error handler: what ``own`` does, and a JSON escape where ``own`` raises.
+
+    Character by character, so that whatever the stream could write before is written
+    the same: ``surrogateescape`` (stdout in Python's UTF-8 mode) still turns the
+    surrogates that stand for a byte into that byte.
+    """
+    name = f"{_ESCAPE}+{own}"
+    with contextlib.suppress(LookupError):
+        codecs.lookup_error(name)
+        return name
+    first = codecs.lookup_error(own)
+
+    def handler(error: UnicodeError) -> tuple[str | bytes, int]:
+        if not isinstance(error, UnicodeEncodeError):
+            raise error  # these streams only write
+
+        def one(at: int) -> UnicodeEncodeError:
+            return UnicodeEncodeError(error.encoding, error.object, at, at + 1, error.reason)
+
+        at = error.start
+        try:
+            return first(one(at))
+        except UnicodeError:
+            pass
+        # Escape up to the next character the stream's own handler can write (the codec
+        # comes back for that one), so that each character of a long run is seen once.
+        escapes = [_json_escape(one(at))]
+        for at in range(error.start + 1, error.end):
+            try:
+                first(one(at))
+            except UnicodeError:
+                escapes.append(_json_escape(one(at)))
+            else:
+                return "".join(escapes), at
+        return "".join(escapes), error.end
+
+    codecs.register_error(name, handler)
+    return name
+
+
+def _escape_what_cannot_be_written() -> None:
+    """Make stdout and stderr write a character they cannot encode as its escape.
+
+    The broker's answers are JSON, and JSON can hold half of a surrogate pair, which no
+    encoding can write. By default stdout raises on it in the middle of the output,
+    possibly after an order was sent. The escape (``\\ud800``) is the one JSON itself
+    uses, so JSON output stays valid and loses nothing, also where the encoding lacks
+    more characters than that.
+
+    Only a stream that can raise is changed, and only for what it raised on. Python's own
+    stderr never raises. The change lasts for the process: these are its streams.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        own = getattr(stream, "errors", None)
+        if reconfigure is None or not isinstance(own, str):
+            continue
+        if own in _NEVER_RAISE or own.startswith(_ESCAPE):
+            continue
+        # A stream that cannot be changed keeps its own behaviour.
+        with contextlib.suppress(Exception):
+            reconfigure(errors=_escaping_after(own))
+
+
 def _fmt(value: Any) -> str:
     """Format a scalar for table display."""
     if value is None:
@@ -41,7 +126,8 @@ class Output:
     """Renders command results either as Rich tables or as JSON.
 
     Values and messages are printed as ``Text``: they can hold text from the broker, and
-    Rich would take ``[...]`` in it for markup (and fail on ``[/...]``).
+    Rich would take ``[...]`` in it for markup (and fail on ``[/...]``). For the same
+    reason no character may end the output (``_escape_what_cannot_be_written``).
     """
 
     def __init__(
@@ -54,6 +140,7 @@ class Output:
         self.json_mode = json_mode
         self.plain = plain
         self.no_color = resolve_no_color() if no_color is None else no_color
+        _escape_what_cannot_be_written()
         self.console = Console(no_color=self.no_color)
         self.err = Console(stderr=True, no_color=self.no_color)
 
