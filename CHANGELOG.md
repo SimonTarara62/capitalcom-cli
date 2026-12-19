@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- **A character that cannot be written no longer ends a command.** The broker's
+  answers are JSON, which can hold half of a surrogate pair; no encoding can write
+  that. A command whose result held one stopped with a Python error and printed
+  nothing. `close`, `cancel` and `amend-*` did so after the request was sent, which hid
+  it. Such a character is now written as its JSON escape (`\ud800`), in every output
+  mode. JSON output stays valid and loses nothing. The same holds for any character
+  that the encoding of the terminal or pipe lacks, for example on a Windows pipe;
+  output that could be written before is unchanged.
+
 ## [0.8.2] - 2026-12-19
 
 Fixes for orders, accounts and identifiers, and a new release pipeline. Two entries

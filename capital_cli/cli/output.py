@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import codecs
+import contextlib
 import json
 import os
 import sys
@@ -26,6 +28,36 @@ def resolve_no_color(flag: bool = False) -> bool:
     return False
 
 
+def _json_escape(error: UnicodeError) -> tuple[str, int]:
+    """Codec error handler: each character that cannot be encoded, as JSON escapes it."""
+    if not isinstance(error, UnicodeEncodeError):
+        raise error
+    units = error.object[error.start : error.end].encode("utf-16-be", "surrogatepass")
+    escapes = (f"\\u{units[i]:02x}{units[i + 1]:02x}" for i in range(0, len(units), 2))
+    return "".join(escapes), error.end
+
+
+_ESCAPE = "capctl-json-escape"
+codecs.register_error(_ESCAPE, _json_escape)
+
+
+def _escape_what_cannot_be_written() -> None:
+    """Make stdout and stderr write a character they cannot encode as its escape.
+
+    The broker's answers are JSON, and JSON can hold half of a surrogate pair, which no
+    encoding can write. By default stdout raises on it in the middle of the output,
+    possibly after an order was sent. In UTF-8 nothing else is affected. The escape
+    (``\\ud800``) is the one JSON itself uses, so JSON output stays valid and loses
+    nothing, also where the encoding lacks more characters than that.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            # A stream that cannot be changed keeps its own behaviour.
+            with contextlib.suppress(Exception):
+                reconfigure(errors=_ESCAPE)
+
+
 def _fmt(value: Any) -> str:
     """Format a scalar for table display."""
     if value is None:
@@ -41,7 +73,8 @@ class Output:
     """Renders command results either as Rich tables or as JSON.
 
     Values and messages are printed as ``Text``: they can hold text from the broker, and
-    Rich would take ``[...]`` in it for markup (and fail on ``[/...]``).
+    Rich would take ``[...]`` in it for markup (and fail on ``[/...]``). For the same
+    reason no character may end the output (``_escape_what_cannot_be_written``).
     """
 
     def __init__(
@@ -54,6 +87,7 @@ class Output:
         self.json_mode = json_mode
         self.plain = plain
         self.no_color = resolve_no_color() if no_color is None else no_color
+        _escape_what_cannot_be_written()
         self.console = Console(no_color=self.no_color)
         self.err = Console(stderr=True, no_color=self.no_color)
 
