@@ -1,5 +1,6 @@
 """StateStore persistence and cross-process RiskEngine preview flow."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -853,3 +854,197 @@ def test_executed_record_kept_for_max_of_ttl_and_retention(age_h, pruned):
     created = now - timedelta(hours=age_h)
     raw = {"created_at": created.isoformat(), "executed_at": created.isoformat()}
     assert _is_expired_record(raw, now, 172800) is pruned
+
+
+# ----- an order whose day ended while it waited for the state file -----
+
+DAY_CHANGES = pytest.mark.parametrize(
+    ("before", "after"),
+    [("2026-06-12", "2026-06-13"), ("2026-12-31", "2027-01-01"), ("2028-02-29", "2028-03-01")],
+)
+
+
+@DAY_CHANGES
+def test_order_of_the_day_before_does_not_reset_the_new_day(state_file, before, after):
+    """It took its day before midnight UTC and got the state file after it."""
+    from capital_cli.core.state import StateStore
+
+    for _ in range(3):
+        StateStore().increment_order_count(after)
+    StateStore().increment_order_count(before)
+    assert StateStore().get_order_count(after) == 4
+    assert json.loads(state_file.read_text())["order_counter"] == {"date": after, "count": 4}
+
+
+@DAY_CHANGES
+def test_claim_of_the_day_before_does_not_reset_the_new_day(state_file, before, after):
+    from capital_cli.core.state import StateStore
+
+    for _ in range(3):
+        StateStore().increment_order_count(after)
+    preview = _make_preview()
+    StateStore().save_preview(preview)
+    assert StateStore().claim_preview(preview, datetime.now(timezone.utc), count_on=before) is None
+    assert StateStore().get_order_count(after) == 4
+
+
+@DAY_CHANGES
+def test_count_read_for_the_day_before_is_the_one_of_the_new_day(state_file, before, after):
+    """A limit check that took its day before midnight must not see an empty day."""
+    from capital_cli.core.state import StateStore
+
+    for _ in range(3):
+        StateStore().increment_order_count(after)
+    assert StateStore().get_order_count(before) == 3
+
+
+@DAY_CHANGES
+def test_order_is_never_taken_off_the_new_day(state_file, before, after):
+    """Which day a released order was counted on is not known: it stays counted."""
+    from capital_cli.core.state import StateStore
+
+    for _ in range(3):
+        StateStore().increment_order_count(after)
+    StateStore().increment_order_count(before, by=-1)
+    StateStore().release_preview_claim("none", counted_on=before)
+    assert StateStore().get_order_count(after) == 3
+
+
+@pytest.mark.parametrize("stored", ["2026-06-14", "2027-06-12", "2026-06-11", "2025-01-01"])
+def test_counter_of_any_other_day_starts_again(state_file, stored):
+    """Only the next day says that the caller's day is over; a clock that was wrong does not."""
+    from capital_cli.core.state import StateStore
+
+    for _ in range(3):
+        StateStore().increment_order_count(stored)
+    assert StateStore().get_order_count("2026-06-12") == 0
+    StateStore().increment_order_count("2026-06-12")
+    assert json.loads(state_file.read_text())["order_counter"] == {
+        "date": "2026-06-12",
+        "count": 1,
+    }
+
+
+@pytest.mark.parametrize(
+    "counter",
+    [
+        {"date": "tomorrow", "count": 3},
+        {"date": 20260613, "count": 3},
+        {"date": None, "count": 3},
+        {"date": ["2026-06-13"], "count": 3},
+        {"count": 3},
+        {"date": "tomorrow", "count": "many"},
+    ],
+)
+def test_counter_without_a_day_of_the_caller_counts_as_none(state_file, counter):
+    """As before: whatever its date holds, it is not the counter of this day."""
+    from capital_cli.core.state import StateStore
+
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps({"order_counter": counter}))
+    assert StateStore().get_order_count("2026-06-12") == 0
+    StateStore().increment_order_count("2026-06-12")
+    assert StateStore().get_order_count("2026-06-12") == 1
+
+
+@pytest.mark.parametrize("date", ["2026-06-12", "2026-06-13"], ids=["same_day", "next_day"])
+@pytest.mark.parametrize("count", [3, 3.0], ids=["int", "whole_float"])
+def test_whole_number_written_as_a_float_is_still_the_count(state_file, date, count):
+    from capital_cli.core.state import StateStore
+
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps({"order_counter": {"date": date, "count": count}}))
+    assert StateStore().get_order_count("2026-06-12") == 3
+    StateStore().increment_order_count("2026-06-12")
+    assert json.loads(state_file.read_text())["order_counter"] == {"date": date, "count": 4}
+
+
+def test_negative_count_of_the_next_day_is_not_taken_over(state_file):
+    """A hand-edited counter of tomorrow must not give today's orders a head start."""
+    from capital_cli.core.state import StateStore
+
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps({"order_counter": {"date": "2026-06-13", "count": -2}}))
+    assert StateStore().get_order_count("2026-06-12") == 0
+    for _ in range(3):
+        StateStore().increment_order_count("2026-06-12")
+    assert StateStore().get_order_count("2026-06-12") == 3
+
+
+UNREADABLE = [
+    '{"date": "2026-06-12", "count": true}',
+    '{"date": "2026-06-12", "count": "3"}',
+    '{"date": "2026-06-12", "count": null}',
+    '{"date": "2026-06-12", "count": 3.5}',
+    '{"date": "2026-06-12", "count": NaN}',
+    '{"date": "2026-06-12", "count": Infinity}',
+    '{"date": "2026-06-12", "count": [3]}',
+    '{"date": "2026-06-13", "count": "3"}',
+    '"2026-06-12"',
+    "[3]",
+    "3",
+    "null",
+]
+
+
+@pytest.mark.parametrize("counter", UNREADABLE)
+def test_counter_of_the_day_that_cannot_be_read_stops_the_order(state_file, counter):
+    """Counting from zero instead would lift the daily limit."""
+    from capital_cli.core.errors import CapitalCLIError, ErrorCode
+    from capital_cli.core.state import StateStore
+
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    text = f'{{"order_counter": {counter}}}'
+    state_file.write_text(text)
+    preview = _make_preview()
+    calls = [
+        lambda: StateStore().get_order_count("2026-06-12"),
+        lambda: StateStore().increment_order_count("2026-06-12"),
+        lambda: StateStore().claim_preview(
+            preview, datetime.now(timezone.utc), count_on="2026-06-12"
+        ),
+    ]
+    for call in calls:
+        with pytest.raises(CapitalCLIError) as exc:
+            call()
+        assert exc.value.code == ErrorCode.INTERNAL_ERROR
+        assert "order_counter" in exc.value.message and str(state_file) in exc.value.message
+    assert state_file.read_text() == text  # nothing was written over it
+
+
+@pytest.mark.parametrize("counter", UNREADABLE)
+def test_releasing_an_order_never_fails_on_a_counter_that_cannot_be_read(state_file, counter):
+    """The refusal that released the order is what the caller must get to see."""
+    from capital_cli.core.state import StateStore
+
+    preview = _make_preview()
+    store = StateStore()
+    store.save_preview(preview)
+    assert store.claim_preview(preview, datetime.now(timezone.utc)) is None
+    data = json.loads(state_file.read_text())
+    data["order_counter"] = json.loads(counter)
+    state_file.write_text(json.dumps(data))
+
+    StateStore().release_preview_claim(preview.preview_id, counted_on="2026-06-12")
+    StateStore().increment_order_count("2026-06-12", by=-1)
+
+    after = json.loads(state_file.read_text())
+    assert after["previews"][preview.preview_id]["executed_at"] is None
+    left = json.dumps(after["order_counter"])
+    assert left == json.dumps(json.loads(counter))  # still stops the next order
+
+
+def test_day_too_late_for_a_next_day_only_counts_on_itself(state_file):
+    from capital_cli.core.state import StateStore
+
+    StateStore().increment_order_count("9999-12-31")
+    assert StateStore().get_order_count("9999-12-31") == 1
+
+
+def test_day_that_is_no_date_only_counts_on_itself(state_file):
+    from capital_cli.core.state import StateStore
+
+    StateStore().increment_order_count("2026-06-13")
+    assert StateStore().get_order_count("some day") == 0
+    StateStore().increment_order_count("some day")
+    assert StateStore().get_order_count("some day") == 1

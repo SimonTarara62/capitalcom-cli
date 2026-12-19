@@ -40,6 +40,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stays valid and loses nothing. Whatever could be written before is written as before
   (also a surrogate that Python's UTF-8 mode writes as a raw byte), and stderr, which
   never failed this way, is not changed.
+- **An order sent around midnight UTC no longer resets the day's order count.** An
+  order takes its day before it waits for the state file. When midnight UTC passed
+  meanwhile and another capctl process had already counted orders of the new day,
+  the late order replaced that count with a count of 1 for the day before, and the new
+  day started again from zero: `CAP_MAX_ORDERS_PER_DAY` could be exceeded. Such an
+  order now counts on the new day, and a limit check from just before midnight reads
+  the new day's count. If that order is then certainly refused, it stays counted.
+- **A damaged order count stops an order instead of counting as zero.** When the
+  `order_counter` entry of the state file is no object, or belongs to the current or the
+  next day and its count cannot be read (a hand-edited file, for example), a preview, an
+  order and `capctl doctor` now end with an error that names the file. Some such entries
+  used to end with a Python error; none is now read as "no orders today". A whole number
+  written as `3.0` is read as 3.
 
 ## [0.8.2] - 2026-12-19
 

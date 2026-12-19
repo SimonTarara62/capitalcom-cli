@@ -18,7 +18,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -167,7 +167,7 @@ class StateStore:
             claimed = (stored or preview).model_copy(update={"executed_at": executed_at})
             previews[preview.preview_id] = json.loads(claimed.model_dump_json())
             if count_on is not None:
-                _add_orders(data, count_on, 1)
+                _add_orders(data, count_on, 1, self.path)
             self._write(data)
             return None
 
@@ -182,7 +182,7 @@ class StateStore:
             if isinstance(record, dict):
                 record.update(executed_at=None, deal_reference=None)
             if counted_on is not None:
-                _add_orders(data, counted_on, -1)
+                _add_orders(data, counted_on, -1, self.path)
             self._write(data)
 
     def set_preview_deal_reference(self, preview_id: str, deal_reference: str) -> None:
@@ -200,13 +200,13 @@ class StateStore:
     # ----- daily order counter -----
 
     def get_order_count(self, date: str) -> int:
-        counter = self._read().get("order_counter", {})
-        return counter.get("count", 0) if counter.get("date") == date else 0
+        """Orders counted so far for a caller whose day is ``date`` (see ``_counted``)."""
+        return _counted(self._read(), date, self.path)[1]
 
     def increment_order_count(self, date: str, *, by: int = 1) -> None:
         with self._locked():
             data = self._read()
-            _add_orders(data, date, by)
+            _add_orders(data, date, by, self.path)
             self._write(data)
 
     # ----- saved logins (issue #10), one per owner (see session.session_owner) -----
@@ -268,12 +268,75 @@ def _from_old_session(data: dict[str, Any], owner: str) -> dict[str, Any] | None
     }
 
 
-def _add_orders(data: dict[str, Any], date: str, by: int) -> None:
-    """Add ``by`` orders to the day's counter; an order is never taken off another day's."""
-    counter = data.get("order_counter", {})
-    count = counter.get("count", 0) if counter.get("date") == date else 0
-    if by > 0 or count > 0:
-        data["order_counter"] = {"date": date, "count": count + by}
+def _counted(data: dict[str, Any], date: str, path: Path) -> tuple[str, int]:
+    """The day the counter stands on for a caller whose day is ``date``, and its count.
+
+    A caller takes its day first and may get the state file only after midnight UTC, when
+    another process has started the counter of the next day. Its own day is over then: it
+    reads and counts on the next day. A counter of any other day counts as none; a clock
+    that was once wrong must not keep the count for good. (While a counter stands one day
+    ahead of the real day, orders are counted on it: too many on that day, never too few.)
+
+    A counter of the caller's day whose count cannot be read is an error. Counted from
+    zero, it would lift the daily limit.
+    """
+    if "order_counter" not in data:
+        return date, 0
+    counter = data["order_counter"]
+    if not isinstance(counter, dict):
+        raise _unreadable_counter(counter, path)
+    stored = counter.get("date")
+    if not isinstance(stored, str) or stored not in (date, _next_day(date)):
+        return date, 0
+    count = counter.get("count", 0)
+    if isinstance(count, float) and count.is_integer():
+        count = int(count)
+    if not isinstance(count, int) or isinstance(count, bool):
+        raise _unreadable_counter(counter, path)
+    if stored != date:
+        # Nothing writes a count below zero. One put there by hand for the next day
+        # must not give the orders of this day a head start.
+        count = max(count, 0)
+    return stored, count
+
+
+def _unreadable_counter(counter: Any, path: Path) -> CapitalCLIError:
+    shown = json.dumps(counter, default=str)
+    if len(shown) > 80:
+        shown = shown[:77] + "..."
+    return CapitalCLIError(
+        ErrorCode.INTERNAL_ERROR,
+        f'The order count in the state file cannot be read: {path} ("order_counter" is '
+        f"{shown}). Counted from zero it would lift the daily order limit, so capctl stops "
+        'here. Correct the "order_counter" entry in that file. If you remove it instead, '
+        "orders already sent today are no longer counted.",
+    )
+
+
+def _next_day(date: str) -> str | None:
+    try:
+        day = datetime.strptime(date, "%Y-%m-%d").date()
+        return (day + timedelta(days=1)).isoformat()
+    except (ValueError, OverflowError):
+        return None
+
+
+def _add_orders(data: dict[str, Any], date: str, by: int, path: Path) -> None:
+    """Add ``by`` orders to the counter of the caller's day (see ``_counted``).
+
+    An order is never taken off another day's count. One that was counted on the next
+    day, because its own day was over, therefore stays counted when it is released.
+    Taking an order off never fails: a counter that cannot be read is left as it is, so
+    that the refusal which released the order is what the caller gets to see.
+    """
+    try:
+        day, count = _counted(data, date, path)
+    except CapitalCLIError:
+        if by > 0:
+            raise
+        return
+    if by > 0 or (count > 0 and day == date):
+        data["order_counter"] = {"date": day, "count": count + by}
 
 
 def _parse_preview(raw: Any) -> PreviewResult | None:
