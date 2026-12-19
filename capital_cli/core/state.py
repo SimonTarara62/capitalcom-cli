@@ -128,9 +128,7 @@ class StateStore:
             previews = data.setdefault("previews", {})
             if ttl_s is not None:
                 now = datetime.now(timezone.utc)
-                for key in [
-                    k for k, raw in previews.items() if _is_expired_record(raw, now, ttl_s)
-                ]:
+                for key in [k for k, raw in previews.items() if _is_expired_record(raw, now, ttl_s)]:
                     del previews[key]
             previews[preview.preview_id] = json.loads(preview.model_dump_json())
             self._write(data)
@@ -213,23 +211,14 @@ class StateStore:
 
     # ----- saved logins (issue #10), one per owner (see session.session_owner) -----
 
-    def save_session(
-        self,
-        owner: str,
-        *,
-        cst: str,
-        x_security_token: str,
-        last_used_at: str,
-        account_id: str | None,
-        selected_account_id: str | None = None,
-    ) -> None:
+    def save_session(self, owner: str, *, cst: str, x_security_token: str,
+                     last_used_at: str, account_id: str | None,
+                     selected_account_id: str | None = None) -> None:
         with self._locked():
             data = self._read()
             _sessions(data)[owner] = {
-                "cst": cst,
-                "x_security_token": x_security_token,
-                "last_used_at": last_used_at,
-                "account_id": account_id,
+                "cst": cst, "x_security_token": x_security_token,
+                "last_used_at": last_used_at, "account_id": account_id,
                 "selected_account_id": selected_account_id,
             }
             self._write(data)
