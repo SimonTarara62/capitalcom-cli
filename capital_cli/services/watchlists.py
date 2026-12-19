@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from capital_cli.core.http_client import get_client
+from capital_cli.core.paths import item_path
 from capital_cli.core.risk import get_risk_engine
 from capital_cli.core.session import get_session_manager
 
@@ -26,9 +27,10 @@ class WatchlistService:
 
     async def get(self, watchlist_id: str) -> dict[str, Any]:
         """Get a watchlist and its markets."""
+        path = item_path("/watchlists", watchlist_id=watchlist_id)
         await get_session_manager().ensure_logged_in()
         client = get_client()
-        return (await client.get(f"/watchlists/{watchlist_id}")).json()
+        return (await client.get(path)).json()
 
     async def create(self, name: str, *, confirm: bool) -> dict[str, Any]:
         """Create a new watchlist.
@@ -45,20 +47,22 @@ class WatchlistService:
 
         Risk-gated: the mutation guard runs BEFORE the PUT request.
         """
+        path = item_path("/watchlists", watchlist_id=watchlist_id)
         await get_session_manager().ensure_logged_in()
         client = get_client()
         get_risk_engine().validate_mutation_guards(confirm=confirm)
-        return (await client.put(f"/watchlists/{watchlist_id}", json={"epic": epic})).json()
+        return (await client.put(path, json={"epic": epic})).json()
 
     async def remove_market(self, watchlist_id: str, epic: str, *, confirm: bool) -> dict[str, Any]:
         """Remove a market from a watchlist.
 
         Risk-gated: the mutation guard runs BEFORE the DELETE request.
         """
+        path = item_path("/watchlists", watchlist_id=watchlist_id, epic=epic)
         await get_session_manager().ensure_logged_in()
         client = get_client()
         get_risk_engine().validate_mutation_guards(confirm=confirm)
-        resp = await client.delete(f"/watchlists/{watchlist_id}/{epic}")
+        resp = await client.delete(path)
         return resp.json() if resp.text else {"status": "removed"}
 
     async def delete(self, watchlist_id: str, *, confirm: bool) -> dict[str, Any]:
@@ -66,8 +70,9 @@ class WatchlistService:
 
         Risk-gated: the mutation guard runs BEFORE the DELETE request.
         """
+        path = item_path("/watchlists", watchlist_id=watchlist_id)
         await get_session_manager().ensure_logged_in()
         client = get_client()
         get_risk_engine().validate_mutation_guards(confirm=confirm)
-        resp = await client.delete(f"/watchlists/{watchlist_id}")
+        resp = await client.delete(path)
         return resp.json() if resp.text else {"status": "deleted"}

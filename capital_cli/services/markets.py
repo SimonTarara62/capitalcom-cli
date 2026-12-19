@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from capital_cli.core.http_client import get_client
+from capital_cli.core.paths import item_path
 from capital_cli.core.session import get_session_manager
 
 # The broker accepts at most 50 items per request in ``epics`` (GET /markets,
@@ -72,9 +73,10 @@ class MarketService:
 
     async def get(self, epic: str) -> dict[str, Any]:
         """Get full market details and dealing rules for an EPIC."""
+        path = item_path("/markets", epic=epic)
         await get_session_manager().ensure_logged_in()
         client = get_client()
-        return (await client.get(f"/markets/{epic}")).json()
+        return (await client.get(path)).json()
 
     async def prices(
         self,
@@ -86,6 +88,7 @@ class MarketService:
         to_date: str | None = None,
     ) -> dict[str, Any]:
         """Get historical OHLC prices for an EPIC."""
+        path = item_path("/prices", epic=epic)
         await get_session_manager().ensure_logged_in()
         client = get_client()
         params: dict[str, Any] = {"resolution": resolution, "max": max_candles}
@@ -93,7 +96,7 @@ class MarketService:
             params["from"] = from_date
         if to_date:
             params["to"] = to_date
-        return (await client.get(f"/prices/{epic}", params=params)).json()
+        return (await client.get(path, params=params)).json()
 
     async def sentiment(self, market_ids: list[str]) -> dict[str, Any]:
         """Get client sentiment for one market (single-id path) or several (batch).
@@ -101,10 +104,15 @@ class MarketService:
         More than 50 ids are fetched in requests of 50 and the
         ``clientSentiments`` lists are joined in order.
         """
+        single = (
+            item_path("/clientsentiment", market_ids=market_ids[0])
+            if len(market_ids) == 1
+            else None
+        )
         await get_session_manager().ensure_logged_in()
         client = get_client()
-        if len(market_ids) == 1:
-            return (await client.get(f"/clientsentiment/{market_ids[0]}")).json()
+        if single:
+            return (await client.get(single)).json()
         if len(market_ids) <= MAX_ITEMS_PER_REQUEST:
             return (
                 await client.get("/clientsentiment", params={"marketIds": ",".join(market_ids)})
@@ -128,9 +136,10 @@ class MarketService:
 
     async def navigation_node(self, node_id: str, *, limit: int | None = None) -> dict[str, Any]:
         """Get child nodes/markets under a navigation node."""
+        path = item_path("/marketnavigation", node_id=node_id)
         await get_session_manager().ensure_logged_in()
         client = get_client()
         params: dict[str, Any] = {}
         if limit is not None:
             params["limit"] = limit
-        return (await client.get(f"/marketnavigation/{node_id}", params=params)).json()
+        return (await client.get(path, params=params)).json()

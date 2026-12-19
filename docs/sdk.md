@@ -139,6 +139,14 @@ and counts as done.
   API key (shared by everything that uses the key) and 500 per 5 minutes per IP
   address; order creation 1000 per hour on live and demo, amends of pending
   orders included; otherwise 10 requests per second per endpoint.
+- **Identifiers that go into a request path** (EPICs, deal IDs, deal references,
+  watchlist, market and navigation node IDs) must be text, as the broker gives them.
+  One that is empty, is `.` or `..`, is longer than 1000 characters, or contains a
+  slash, a backslash, a percent sign or an invisible character raises
+  `CapitalCLIError` with code `INVALID_REQUEST`; the message names the argument.
+  Nothing is sent for it and no order is counted. Other special characters are
+  encoded, so do not encode an identifier yourself. Identifiers in lists of
+  several, filters and request bodies are not checked this way.
 - **Lists longer than 50.** `app.markets.sentiment(market_ids)` and
   `app.markets.search(epics=...)` send at most 50 items per request (the broker's
   limit) and merge the results in order.

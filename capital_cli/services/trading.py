@@ -43,6 +43,7 @@ from capital_cli.core.models import (
     PreviewResult,
     PreviewWorkingOrderRequest,
 )
+from capital_cli.core.paths import check_identifier, item_path
 from capital_cli.core.risk import (
     RiskEngine,
     get_risk_engine,
@@ -278,10 +279,11 @@ class TradingService:
 
     async def get_position(self, deal_id: str) -> dict[str, Any]:
         """Get a single position by deal ID."""
+        path = item_path("/positions", deal_id=deal_id)
         sm = get_session_manager()
         client = get_client()
         await sm.ensure_logged_in()
-        return (await client.get(f"/positions/{deal_id}")).json()
+        return (await client.get(path)).json()
 
     async def list_orders(self, *, limit: int | None = None) -> dict[str, Any]:
         """List working orders (truncated client-side to ``limit`` when given)."""
@@ -296,6 +298,7 @@ class TradingService:
 
     async def preview_position(self, request: PreviewPositionRequest) -> PreviewResult:
         """Validate a position against risk policy (no trade). Delegates to risk engine."""
+        check_identifier("epic", request.epic)
         sm = get_session_manager()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
@@ -303,6 +306,7 @@ class TradingService:
 
     async def preview_working_order(self, request: PreviewWorkingOrderRequest) -> PreviewResult:
         """Validate a working order against risk policy (no order). Delegates to risk engine."""
+        check_identifier("epic", request.epic)
         sm = get_session_manager()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
@@ -379,13 +383,14 @@ class TradingService:
 
         Sequence: guard -> DELETE /positions/{id} -> confirm -> audit.
         """
+        path = item_path("/positions", deal_id=deal_id)
         sm = get_session_manager()
         client = get_client()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
         account = sm.account_id
         risk.validate_execution_guards(confirm=confirm)
-        data = _read_answer(await client.delete(f"/positions/{deal_id}", account=account))
+        data = _read_answer(await client.delete(path, account=account))
         return await _complete(
             data, command="close", account=account, wait=wait, timeout_s=timeout_s
         )
@@ -397,13 +402,14 @@ class TradingService:
 
         Sequence: guard -> DELETE /workingorders/{id} -> confirm -> audit.
         """
+        path = item_path("/workingorders", deal_id=deal_id)
         sm = get_session_manager()
         client = get_client()
         risk = get_risk_engine()
         await sm.ensure_logged_in()
         account = sm.account_id
         risk.validate_execution_guards(confirm=confirm)
-        data = _read_answer(await client.delete(f"/workingorders/{deal_id}", account=account))
+        data = _read_answer(await client.delete(path, account=account))
         return await _complete(
             data, command="cancel", account=account, wait=wait, timeout_s=timeout_s
         )
@@ -429,6 +435,7 @@ class TradingService:
         PUT /positions/{id} -> confirm -> audit. The result carries the merged
         body as ``amend_request``.
         """
+        path = item_path("/positions", deal_id=deal_id)
         body = _validate_amend(body, remove_stop, remove_profit)
         sm = get_session_manager()
         client = get_client()
@@ -436,7 +443,7 @@ class TradingService:
         await sm.ensure_logged_in()
         account = sm.account_id
         risk.validate_execution_guards(confirm=confirm)
-        current_data = (await client.get(f"/positions/{deal_id}")).json()
+        current_data = (await client.get(path)).json()
         current = current_data.get("position") if isinstance(current_data, dict) else None
         if not isinstance(current, dict) or not current:
             raise CapitalCLIError(ErrorCode.NOT_FOUND, f"Position {deal_id} not found.")
@@ -455,7 +462,7 @@ class TradingService:
             remove_profit=remove_profit,
             close_price=close_price,
         )
-        data = _read_answer(await client.put(f"/positions/{deal_id}", json=merged, account=account))
+        data = _read_answer(await client.put(path, json=merged, account=account))
         data["amend_request"] = merged
         return await _complete(
             data, command="amend-position", account=account, wait=wait, timeout_s=timeout_s
@@ -484,6 +491,7 @@ class TradingService:
         PUT /workingorders/{id} -> confirm -> audit.
         The result carries the merged body as ``amend_request``.
         """
+        path = item_path("/workingorders", deal_id=deal_id)
         body = _validate_amend(body, remove_stop, remove_profit)
         sm = get_session_manager()
         client = get_client()
@@ -515,9 +523,7 @@ class TradingService:
         merged = merge_amend_body(
             current, body, remove_stop=remove_stop, remove_profit=remove_profit
         )
-        data = _read_answer(
-            await client.put(f"/workingorders/{deal_id}", json=merged, account=account)
-        )
+        data = _read_answer(await client.put(path, json=merged, account=account))
         data["amend_request"] = merged
         return await _complete(
             data, command="amend-order", account=account, wait=wait, timeout_s=timeout_s
