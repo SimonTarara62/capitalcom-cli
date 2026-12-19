@@ -15,10 +15,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   order now counts on the new day, and a limit check from just before midnight reads
   the new day's count. If that order is then certainly refused, it stays counted.
 - **A damaged order count stops an order instead of counting as zero.** When the
-  `order_counter` entry of the state file belongs to the current day and its count cannot
-  be read (a hand-edited file, for example), a preview or an order now ends with an error
-  that names the file. Some such entries used to end with a Python error; none is now read
-  as "no orders today". A whole number written as `3.0` is read as 3.
+  `order_counter` entry of the state file is no object, or belongs to the current or the
+  next day and its count cannot be read (a hand-edited file, for example), a preview, an
+  order and `capctl doctor` now end with an error that names the file. Some such entries
+  used to end with a Python error; none is now read as "no orders today". A whole number
+  written as `3.0` is read as 3.
 
 ## [0.8.2] - 2026-12-19
 

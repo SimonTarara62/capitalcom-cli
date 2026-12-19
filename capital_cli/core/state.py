@@ -261,11 +261,8 @@ def _from_old_session(data: dict[str, Any], owner: str) -> dict[str, Any] | None
     if not selected:
         return None
     return {
-        "cst": "",
-        "x_security_token": "",
-        "last_used_at": "1970-01-01T00:00:00+00:00",
-        "account_id": None,
-        "selected_account_id": selected,
+        "cst": "", "x_security_token": "", "last_used_at": "1970-01-01T00:00:00+00:00",
+        "account_id": None, "selected_account_id": selected,
     }
 
 
@@ -294,6 +291,10 @@ def _counted(data: dict[str, Any], date: str, path: Path) -> tuple[str, int]:
         count = int(count)
     if not isinstance(count, int) or isinstance(count, bool):
         raise _unreadable_counter(counter, path)
+    if stored != date:
+        # Nothing writes a count below zero. One put there by hand for the next day
+        # must not give the orders of this day a head start.
+        count = max(count, 0)
     return stored, count
 
 
@@ -304,9 +305,9 @@ def _unreadable_counter(counter: Any, path: Path) -> CapitalCLIError:
     return CapitalCLIError(
         ErrorCode.INTERNAL_ERROR,
         f'The order count in the state file cannot be read: {path} ("order_counter" is '
-        f"{shown}). Counted from zero it would lift the daily order limit, so no order is "
-        'sent. Correct the "order_counter" entry in that file, or remove it to start the '
-        "count of the day again.",
+        f"{shown}). Counted from zero it would lift the daily order limit, so capctl stops "
+        'here. Correct the "order_counter" entry in that file. If you remove it instead, '
+        "orders already sent today are no longer counted.",
     )
 
 

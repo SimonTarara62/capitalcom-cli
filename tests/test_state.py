@@ -959,7 +959,20 @@ def test_whole_number_written_as_a_float_is_still_the_count(state_file, date, co
     assert json.loads(state_file.read_text())["order_counter"] == {"date": date, "count": 4}
 
 
+def test_negative_count_of_the_next_day_is_not_taken_over(state_file):
+    """A hand-edited counter of tomorrow must not give today's orders a head start."""
+    from capital_cli.core.state import StateStore
+
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(json.dumps({"order_counter": {"date": "2026-06-13", "count": -2}}))
+    assert StateStore().get_order_count("2026-06-12") == 0
+    for _ in range(3):
+        StateStore().increment_order_count("2026-06-12")
+    assert StateStore().get_order_count("2026-06-12") == 3
+
+
 UNREADABLE = [
+    '{"date": "2026-06-12", "count": true}',
     '{"date": "2026-06-12", "count": "3"}',
     '{"date": "2026-06-12", "count": null}',
     '{"date": "2026-06-12", "count": 3.5}',
