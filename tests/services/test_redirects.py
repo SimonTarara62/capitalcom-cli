@@ -78,6 +78,18 @@ async def test_a_redirected_read_is_an_error(redirecting):
     assert _sent(redirecting) == ["GET /watchlists"]  # not sent again either
 
 
+async def test_a_redirected_session_ping_is_not_reported_as_ok(redirecting):
+    from capital_cli.core.session import get_session_manager
+
+    session = get_session_manager()
+    await session.ensure_logged_in()
+    with pytest.raises(UpstreamError) as exc:
+        await session.ping()
+
+    assert exc.value.details["status_code"] == 302
+    assert _sent(redirecting) == ["GET /ping"]
+
+
 async def test_a_redirected_order_stays_claimed_and_counted(redirecting):
     """The broker did not refuse it, so the same preview must not send a second order."""
     preview = PreviewResult(

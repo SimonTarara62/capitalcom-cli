@@ -69,6 +69,9 @@ def _auth_error(response: httpx.Response) -> SessionError:
     return SessionError(message, code="AUTH_FAILED", details=details)
 
 
+_HOST_SHOWN = 100
+
+
 def _redirect_error(response: httpx.Response, *, changes: bool) -> UpstreamError:
     """UPSTREAM_ERROR for a 3xx: the answer is no result, and a redirect is never followed.
 
@@ -78,9 +81,13 @@ def _redirect_error(response: httpx.Response, *, changes: bool) -> UpstreamError
     """
     status = response.status_code
     try:
-        host = httpx.URL(response.headers.get("location") or "").host
+        # The ASCII form: decoded, a host written in other letters can read like a known one.
+        target = httpx.URL(response.headers.get("location") or "")
+        host = target.raw_host.decode("ascii", "replace")
     except Exception:  # noqa: BLE001 - a target that cannot be read is simply not named
         host = ""
+    if len(host) > _HOST_SHOWN:
+        host = host[:_HOST_SHOWN] + "..."
     message = f"HTTP {status}: the answer is a redirect{f' to {host}' if host else ''}"
     message += ", which is not followed."
     if changes:

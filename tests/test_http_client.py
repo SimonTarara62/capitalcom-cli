@@ -362,6 +362,32 @@ async def test_a_redirect_without_a_target_is_an_error_too(monkeypatch):
     assert "HTTP 302" in exc.value.message and "redirect" in exc.value.message
 
 
+async def test_a_redirect_names_a_lookalike_host_in_its_ascii_form(monkeypatch):
+    """Shown decoded, a host in other letters can read like a known one."""
+    from capital_cli.core.errors import UpstreamError
+
+    reply = _Reply(302, headers={"location": "https://xn--80ak6aa92e.com/login?next=x"})
+    client, _ = _wire(monkeypatch, [reply])
+
+    with pytest.raises(UpstreamError) as exc:
+        await client.delete("/watchlists/12")
+
+    assert "to xn--80ak6aa92e.com," in exc.value.message
+    assert exc.value.message.isascii() and "login" not in exc.value.message
+
+
+async def test_a_redirect_names_only_the_start_of_a_very_long_host(monkeypatch):
+    from capital_cli.core.errors import UpstreamError
+
+    host = ".".join(["a" * 60] * 5) + ".example"
+    client, _ = _wire(monkeypatch, [_Reply(302, headers={"location": f"https://{host}/"})])
+
+    with pytest.raises(UpstreamError) as exc:
+        await client.delete("/watchlists/12")
+
+    assert host[:100] + "..." in exc.value.message and host[:101] not in exc.value.message
+
+
 @pytest.mark.parametrize("status", [200, 201, 204])
 async def test_every_2xx_answer_is_a_success(monkeypatch, status):
     client, _ = _wire(monkeypatch, [_Reply(status)])
