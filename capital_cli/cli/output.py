@@ -61,7 +61,7 @@ def _escaping_after(own: str) -> str:
 
     def handler(error: UnicodeError) -> tuple[str | bytes, int]:
         if not isinstance(error, UnicodeEncodeError):
-            return first(error)
+            raise error  # these streams only write
         parts: list[str | bytes] = []
         for at in range(error.start, error.end):
             one = UnicodeEncodeError(error.encoding, error.object, at, at + 1, error.reason)
