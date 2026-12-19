@@ -15,9 +15,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   status and the host the redirect points to. For a request that changes something the
   message says that the broker may have processed it: check before repeating it. An
   order answered this way stays counted and its preview stays used.
-- **The streaming connection no longer follows a redirect.** With `websockets` 14 or
-  newer, a redirect answered to the `stream` commands' connection was followed, also to
-  another host, and the session tokens went along. The connection now fails with
+- **The streaming connection no longer follows a redirect.** With recent versions of
+  `websockets`, a redirect answered to the `stream` commands' connection was followed,
+  also to another host, and the session tokens went along. The connection now fails with
   `UPSTREAM_ERROR` instead. Requests to the REST API never followed one.
 
 ## [0.8.2] - 2026-12-19

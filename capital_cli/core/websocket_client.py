@@ -37,8 +37,8 @@ INVALID_SESSION_TOKEN = "error.invalid.session.token"
 class _Connect(connect):
     """``websockets.connect`` that does not follow a redirect.
 
-    The handshake carries the session tokens, and the library (from version 14) follows
-    a redirect to another host with them: it only leaves out the headers it knows to
+    The handshake carries the session tokens, and recent versions of the library follow
+    a redirect to another host with them: they only leave out the headers they know to
     hold credentials, and ours are not among them.
     """
 
