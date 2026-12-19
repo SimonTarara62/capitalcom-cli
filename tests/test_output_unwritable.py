@@ -43,7 +43,8 @@ def _pipe(
     written = {}
     for name, handler in (("stdout", errors), ("stderr", stderr_errors)):
         written[name] = io.BytesIO()
-        stream = io.TextIOWrapper(written[name], encoding=encoding, errors=handler)
+        # No translation of line ends, so that the bytes are the same on Windows.
+        stream = io.TextIOWrapper(written[name], encoding=encoding, errors=handler, newline="\n")
         monkeypatch.setattr(sys, name, stream)
 
     def raw(name: str) -> bytes:
