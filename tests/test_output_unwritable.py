@@ -166,6 +166,19 @@ def test_the_own_handler_of_a_stream_keeps_the_last_word_on_what_it_handles(monk
     assert pipe.out() == "k\ta?b\n"
 
 
+def test_a_long_run_of_such_characters_does_not_take_long(monkeypatch):
+    """One character per call of the handler took time with the square of the run."""
+    import time
+
+    run = "日" * 60_000 + "\ud800" * 60_000
+    pipe = _pipe(monkeypatch, "cp1252")
+    started = time.perf_counter()
+    _output("plain").record({"k": run})
+    taken = time.perf_counter() - started
+    assert pipe.out() == "k\t" + "\\u65e5" * 60_000 + "\\ud800" * 60_000 + "\n"
+    assert taken < 3, f"{taken:.1f} s"  # well under a second when each character is seen once
+
+
 def test_setting_the_streams_up_twice_changes_nothing_more(monkeypatch):
     _pipe(monkeypatch)
     _output("json")

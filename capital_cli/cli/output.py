@@ -62,13 +62,26 @@ def _escaping_after(own: str) -> str:
     def handler(error: UnicodeError) -> tuple[str | bytes, int]:
         if not isinstance(error, UnicodeEncodeError):
             raise error  # these streams only write
-        # One character at a time: the codec comes back for the rest of the run.
+
+        def one(at: int) -> UnicodeEncodeError:
+            return UnicodeEncodeError(error.encoding, error.object, at, at + 1, error.reason)
+
         at = error.start
-        one = UnicodeEncodeError(error.encoding, error.object, at, at + 1, error.reason)
         try:
-            return first(one)
+            return first(one(at))
         except UnicodeError:
-            return _json_escape(one), at + 1
+            pass
+        # Escape up to the next character the stream's own handler can write (the codec
+        # comes back for that one), so that each character of a long run is seen once.
+        escapes = [_json_escape(one(at))]
+        for at in range(error.start + 1, error.end):
+            try:
+                first(one(at))
+            except UnicodeError:
+                escapes.append(_json_escape(one(at)))
+            else:
+                return "".join(escapes), at
+        return "".join(escapes), error.end
 
     codecs.register_error(name, handler)
     return name
