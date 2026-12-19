@@ -69,6 +69,25 @@ def _auth_error(response: httpx.Response) -> SessionError:
     return SessionError(message, code="AUTH_FAILED", details=details)
 
 
+def _redirect_error(response: httpx.Response, *, changes: bool) -> UpstreamError:
+    """UPSTREAM_ERROR for a 3xx: the answer is no result, and a redirect is never followed.
+
+    Following it would send the session tokens to wherever it points. Of the target only
+    the host is named: its path and query can hold anything. Only a 4xx says that a
+    change was refused, so after a 3xx its outcome is as open as after a 5xx.
+    """
+    status = response.status_code
+    try:
+        host = httpx.URL(response.headers.get("location") or "").host
+    except Exception:  # noqa: BLE001 - a target that cannot be read is simply not named
+        host = ""
+    message = f"HTTP {status}: the answer is a redirect{f' to {host}' if host else ''}"
+    message += ", which is not followed."
+    if changes:
+        message += f" {_MAY_BE_PROCESSED}"
+    return UpstreamError(message, status_code=status)
+
+
 class _ChangesOnTheirWay:
     """Counts requests that change something and are sent but not answered yet."""
 
@@ -139,6 +158,7 @@ class CapitalClient:
             self._client = httpx.AsyncClient(
                 base_url=self.config.api_base_url,
                 timeout=httpx.Timeout(self.config.cap_http_timeout_s),
+                follow_redirects=False,
                 headers={
                     "Content-Type": "application/json",
                     "Accept": "application/json",
@@ -383,6 +403,9 @@ class CapitalClient:
                     status_code=response.status_code,
                     response_body=error_body,
                 )
+
+            if response.status_code >= 300:
+                raise _redirect_error(response, changes=changes)
 
             return response
 

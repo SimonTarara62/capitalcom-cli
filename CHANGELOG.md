@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- **A redirect is an error, not a success.** An answer with a 3xx status, for example
+  from a proxy or a sign-in page between you and the broker, was taken for a result:
+  `watchlist delete` and `watchlist remove` reported "deleted" and "removed", and other
+  commands failed while reading the empty answer. Every request now fails with
+  `UPSTREAM_ERROR` (exit code 7) and names the status and the host the redirect points
+  to. A redirect is never followed. For a request that changes something the message
+  says that the broker may have processed it: check before repeating it. An order
+  answered this way stays counted and its preview stays used.
+
 ## [0.8.2] - 2026-12-19
 
 Fixes for orders, accounts and identifiers, and a new release pipeline. Two entries

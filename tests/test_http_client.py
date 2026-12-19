@@ -323,3 +323,59 @@ async def test_auth_failure_without_a_broker_code_is_unchanged(monkeypatch):
 
     assert exc.value.message == "Authentication failed: 403"
     assert exc.value.details == {"status_code": 403}
+
+
+# ----- an answer that is no success and no error status -----
+
+
+@pytest.mark.parametrize("status", [300, 301, 302, 303, 304, 307, 308])
+@pytest.mark.parametrize("verb", ["get", "post", "put", "delete"])
+async def test_a_redirect_is_an_error_and_is_not_followed(monkeypatch, verb, status):
+    from capital_cli.core.errors import ErrorCode, UpstreamError
+
+    target = "https://elsewhere.example/login?next=%2Fwatchlists"
+    client, sent = _wire(monkeypatch, [_Reply(status, headers={"location": target})])
+
+    kwargs = {"json": {"x": 1}} if verb in ("post", "put") else {}
+    with pytest.raises(UpstreamError) as exc:
+        await getattr(client, verb)("/watchlists/12", **kwargs)
+
+    assert exc.value.code == ErrorCode.UPSTREAM_ERROR
+    assert exc.value.details["status_code"] == status
+    assert f"HTTP {status}" in exc.value.message
+    assert "redirect" in exc.value.message
+    assert "elsewhere.example" in exc.value.message
+    assert "next=" not in exc.value.message and "/login" not in exc.value.message
+    assert sent == [(verb.upper(), "/watchlists/12")]
+    # Only a 4xx says that the broker refused a change.
+    assert ("may have processed" in exc.value.message) == (verb != "get")
+
+
+async def test_a_redirect_without_a_target_is_an_error_too(monkeypatch):
+    from capital_cli.core.errors import UpstreamError
+
+    client, _ = _wire(monkeypatch, [_Reply(302)])
+
+    with pytest.raises(UpstreamError) as exc:
+        await client.delete("/watchlists/12")
+
+    assert "HTTP 302" in exc.value.message and "redirect" in exc.value.message
+
+
+@pytest.mark.parametrize("status", [200, 201, 204])
+async def test_every_2xx_answer_is_a_success(monkeypatch, status):
+    client, _ = _wire(monkeypatch, [_Reply(status)])
+
+    assert (await client.delete("/watchlists/12")).status_code == status
+
+
+def test_the_client_itself_never_follows_a_redirect():
+    assert CapitalClient()._get_client().follow_redirects is False
+
+
+def test_a_redirected_order_keeps_the_preview_claim():
+    """Not a 4xx: nothing says that the broker refused the order."""
+    from capital_cli.core.errors import UpstreamError
+    from capital_cli.core.risk import order_definitely_not_accepted
+
+    assert not order_definitely_not_accepted(UpstreamError("HTTP 302: x", status_code=302))
