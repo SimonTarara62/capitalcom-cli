@@ -213,13 +213,15 @@ class StateStore:
 
     def save_session(self, owner: str, *, cst: str, x_security_token: str,
                      last_used_at: str, account_id: str | None,
-                     selected_account_id: str | None = None) -> None:
+                     selected_account_id: str | None = None,
+                     credentials: str | None = None) -> None:
         with self._locked():
             data = self._read()
             _sessions(data)[owner] = {
                 "cst": cst, "x_security_token": x_security_token,
                 "last_used_at": last_used_at, "account_id": account_id,
                 "selected_account_id": selected_account_id,
+                "credentials": credentials,
             }
             self._write(data)
 

@@ -83,10 +83,15 @@ back-to-back commands reuse one login instead of re-authenticating each time
 session tokens, **not** your API key or API password — those are never written
 to the state file. Each saved login belongs to one environment and one Capital.com
 login, so a demo session is never reused for live, nor one login's session for
-another. The login name is stored only as a shortened SHA-256 hash. `capctl session
-logout` clears the saved login of the environment and login it is run with. A login
-saved by version 0.8.1 or older is neither used nor cleared; its tokens end by
-themselves 10 minutes after their last use. Set
+another. The login name is stored only as a shortened SHA-256 hash. A saved session
+is used only with the API key and password it was made with; after a change of either,
+capctl logs in again. To tell, the state file holds a shortened keyed hash
+(HMAC-SHA-256) of the password, with the API key as its key. The API key is long,
+random and never stored, so without it the hash cannot be used to try out a password.
+`capctl session logout` clears the saved login of the environment and login it is run
+with. A login saved by version 0.8.1 or older is neither used nor cleared, and the
+tokens of one saved by 0.8.2 are not used; such tokens end by themselves 10 minutes
+after their last use. Set
 `CAP_PERSIST_SESSION=false` to keep tokens in-process only.
 
 ## Operating safely

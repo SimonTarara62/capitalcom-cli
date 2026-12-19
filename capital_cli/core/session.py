@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import hmac
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -47,6 +48,20 @@ def session_owner(env: str, identifier: str) -> str:
     return f"{env}:{login[:16]}"
 
 
+def credentials_mark(owner: str, api_key: str, password: str) -> str:
+    """Tells whether a saved session was made with this API key and password.
+
+    A keyed hash with the API key as its key. The key is long, random and never stored,
+    so without it the mark cannot be used to try out a password.
+    """
+
+    def raw(text: str) -> bytes:
+        return text.encode("utf-8", "backslashreplace")
+
+    mark = hmac.new(raw(api_key), raw(f"{owner}\0{password}"), hashlib.sha256)
+    return mark.hexdigest()[:16]
+
+
 class SessionManager:
     """
     Manages session lifecycle for Capital.com API.
@@ -75,6 +90,9 @@ class SessionManager:
         self._account_switch_listeners: list[Callable[[], Awaitable[None]]] = []
         self._state = get_state_store()
         self._owner = session_owner(self.config.cap_env.value, self.config.cap_identifier)
+        self._credentials = credentials_mark(
+            self._owner, self.config.cap_api_key, self.config.cap_api_password
+        )
         if self.config.cap_persist_session:
             self._restore_session()
 
@@ -113,7 +131,10 @@ class SessionManager:
             if isinstance(selected, str) and selected:
                 # Adopt even when the tokens are stale: the next login re-applies it.
                 self.selected_account_id = selected
-            if tokens.is_expired():
+            # Made with another API key or password (or by a version that did not say):
+            # only a login with the current ones may act for them.
+            foreign = cached.get("credentials") != self._credentials
+            if foreign or tokens.is_expired():
                 if not self.selected_account_id:
                     self._state.clear_session(self._owner)
                 return
@@ -141,6 +162,7 @@ class SessionManager:
             last_used_at=last_used_at.isoformat(),
             account_id=self.account_id,
             selected_account_id=self.selected_account_id,
+            credentials=self._credentials,
         )
 
     def _forget_tokens(self) -> None:

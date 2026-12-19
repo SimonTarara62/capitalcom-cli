@@ -17,11 +17,14 @@ from tests.test_session_account_reapply import _Client, _env, _sm
 def run(monkeypatch, tmp_path):
     """Start the next ``capctl`` process: only the state file is kept."""
 
-    def start(*, env="demo", identifier="id@example.com", key="k", broker_account="A"):
+    def start(
+        *, env="demo", identifier="id@example.com", key="k", password="pw", broker_account="A"
+    ):
         _env(monkeypatch, tmp_path)
         monkeypatch.setenv("CAP_ENV", env)
         monkeypatch.setenv("CAP_IDENTIFIER", identifier)
         monkeypatch.setenv("CAP_API_KEY", key)
+        monkeypatch.setenv("CAP_API_PASSWORD", password)
         return _sm(_Client(broker_account))
 
     start.file = tmp_path / "state.json"
@@ -85,6 +88,99 @@ async def test_state_file_does_not_name_the_login(run):
     await _choose(run(identifier="someone@example.com", key="secret-key"), "B")
     text = run.file.read_text()
     assert "someone" not in text and "secret-key" not in text and "pw" not in text
+
+
+# ----- a saved login is used only with the API key and password it was made with -----
+
+OTHER_CREDENTIALS = pytest.mark.parametrize(
+    "other", [{"key": "new"}, {"password": "new"}], ids=["key", "password"]
+)
+
+
+@OTHER_CREDENTIALS
+async def test_saved_session_is_not_used_with_another_key_or_password(run, other):
+    await _choose(run(), "B")
+
+    second = run(**other)
+    assert second.tokens is None and second.client.session_tokens is None
+    assert second.account_id is None and not second.get_status().logged_in
+    assert second.selected_account_id == "B"  # the remembered account still applies
+
+    await second.ensure_logged_in()
+    assert second.tokens is not None
+    assert (second.account_id, second.client.puts) == ("B", [{"accountId": "B"}])
+
+
+@OTHER_CREDENTIALS
+async def test_each_change_of_key_or_password_logs_in_again(run, other):
+    await _choose(run(), "B")
+    await run(**other).ensure_logged_in()
+    assert run(**other, broker_account="B").tokens is not None  # its own login is reused
+    assert run().tokens is None  # and the first key and password have none any more
+
+
+@OTHER_CREDENTIALS
+async def test_other_credentials_without_a_selected_account_start_on_the_default(run, other):
+    await run().ensure_logged_in()
+
+    second = run(**other)
+    assert second.tokens is None and second.selected_account_id is None
+    await second.ensure_logged_in()
+    assert (second.account_id, second.client.puts) == ("A", [])
+
+
+async def test_session_saved_without_its_credentials_mark_is_not_used(run):
+    """A record of 0.8.2 does not say which key and password made it."""
+    await _choose(run(), "B")
+    data = json.loads(run.file.read_text())
+    (record,) = data["sessions"].values()
+    assert isinstance(record.pop("credentials"), str)
+    run.file.write_text(json.dumps(data))
+
+    again = run()
+    assert again.tokens is None and again.selected_account_id == "B"
+
+
+async def test_logout_forgets_the_account_whatever_made_the_saved_session(run):
+    await _choose(run(), "B")
+    await run(key="new").logout()
+    assert run(key="new").selected_account_id is None
+    assert run().tokens is None and run().selected_account_id is None
+
+
+def test_credentials_mark_needs_the_api_key_to_check_a_password():
+    """The key is long, random and never stored, so the mark gives a password guess nothing."""
+    import hashlib
+
+    mark = session_mod.credentials_mark
+    plain = {
+        hashlib.sha256(text.encode()).hexdigest()[:16]
+        for text in ("pw", "k", "kpw", "pwk", "k:pw", "k\0pw", "demo:1\0pw")
+    }
+    assert mark("demo:1", "k", "pw") not in plain
+    marks = {
+        mark(owner, key, password)
+        for owner in ("demo:1", "live:1")
+        for key in ("k", "K", "k2")
+        for password in ("pw", "PW", "pw2", "")
+    }
+    assert len(marks) == 24 and all(len(m) == 16 for m in marks)
+    assert mark("demo:1", "k\udcff", "p\udcff")  # a value read from undecodable bytes
+
+
+async def test_state_file_holds_neither_key_nor_password(run):
+    await _choose(run(key="secret-key", password="secret-password"), "B")
+    text = run.file.read_text()
+    assert "secret-key" not in text and "secret-password" not in text
+    (record,) = json.loads(text)["sessions"].values()
+    assert sorted(record) == [
+        "account_id",
+        "credentials",
+        "cst",
+        "last_used_at",
+        "selected_account_id",
+        "x_security_token",
+    ]
 
 
 # ----- the one record of versions up to 0.8.1, which may still use the same file -----
