@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -23,22 +25,37 @@ ESCAPED = "\\ud800ref"
 PAYLOAD = {"dealReference": BAD, BAD: [BAD, {"note": BAD}], "size": 1}
 
 
-def _pipe(monkeypatch, encoding: str = "utf-8") -> SimpleNamespace:
-    """stdout and stderr as a pipe has them: UTF-8, and an error for what cannot be encoded.
+def _pipe(
+    monkeypatch,
+    encoding: str = "utf-8",
+    *,
+    errors: str = "strict",
+    stderr_errors: str = "backslashreplace",
+) -> SimpleNamespace:
+    """stdout and stderr as a pipe has them.
+
+    stdout raises on what it cannot encode (``strict``), or under Python's UTF-8 mode
+    writes some lone surrogates as the byte they stand for (``surrogateescape``). stderr
+    never raises: Python always opens it with ``backslashreplace``.
 
     Called in the test itself: pytest puts its own streams back after the fixtures.
     """
     written = {}
-    for name in ("stdout", "stderr"):
+    for name, handler in (("stdout", errors), ("stderr", stderr_errors)):
         written[name] = io.BytesIO()
-        stream = io.TextIOWrapper(written[name], encoding=encoding, errors="strict")
+        stream = io.TextIOWrapper(written[name], encoding=encoding, errors=handler)
         monkeypatch.setattr(sys, name, stream)
 
-    def read(name: str) -> str:
+    def raw(name: str) -> bytes:
         getattr(sys, name).flush()
-        return written[name].getvalue().decode(encoding)
+        return written[name].getvalue()
 
-    return SimpleNamespace(out=lambda: read("stdout"), err=lambda: read("stderr"))
+    return SimpleNamespace(
+        out=lambda: raw("stdout").decode(encoding),
+        err=lambda: raw("stderr").decode(encoding),
+        out_bytes=lambda: raw("stdout"),
+        err_bytes=lambda: raw("stderr"),
+    )
 
 
 def _output(mode: str) -> Output:
@@ -85,9 +102,10 @@ def test_a_line_of_a_stream_is_written(monkeypatch):
     assert json.loads(pipe.out()) == {"epic": BAD}
 
 
+@pytest.mark.parametrize("stderr_errors", ["backslashreplace", "strict"])
 @pytest.mark.parametrize("mode", ["json", "table"])
-def test_an_error_is_written(monkeypatch, mode):
-    pipe = _pipe(monkeypatch)
+def test_an_error_is_written(monkeypatch, mode, stderr_errors):
+    pipe = _pipe(monkeypatch, stderr_errors=stderr_errors)
     _output(mode).error("UPSTREAM_ERROR", f"HTTP 400: {BAD}")
     assert pipe.out() == ""
     if mode == "json":
@@ -96,12 +114,80 @@ def test_an_error_is_written(monkeypatch, mode):
         assert f"HTTP 400: {ESCAPED}" in pipe.err()
 
 
-def test_notes_are_written(monkeypatch):
-    pipe = _pipe(monkeypatch)
+@pytest.mark.parametrize("stderr_errors", ["backslashreplace", "strict"])
+def test_notes_are_written(monkeypatch, stderr_errors):
+    """``strict`` is a stderr that a program put in place itself; Python's own never raises."""
+    pipe = _pipe(monkeypatch, stderr_errors=stderr_errors)
     out = _output("table")
     out.note(f"note {BAD}")
     out.success(f"done {BAD}")
     assert f"note {ESCAPED}" in pipe.err() and f"done {ESCAPED}" in pipe.err()
+
+
+# ----- what could be written before is written the same -----
+
+NEVER_RAISE = ["backslashreplace", "replace", "ignore", "xmlcharrefreplace", "namereplace"]
+
+
+@pytest.mark.parametrize("errors", NEVER_RAISE)
+def test_a_stream_that_never_raises_keeps_its_own_way(monkeypatch, errors):
+    text = f"note Ö \U0001f600 {BAD}"
+    expected = (text + "\n").encode("ascii", errors)
+    pipe = _pipe(monkeypatch, "ascii", errors=errors, stderr_errors=errors)
+    out = _output("plain")
+    out.record({"k": text})
+    out.note(text)
+    assert (sys.stdout.errors, sys.stderr.errors) == (errors, errors)
+    assert pipe.out_bytes() == b"k\t" + expected
+    assert pipe.err_bytes() == expected
+
+
+def test_a_surrogate_that_stands_for_a_byte_is_still_written_as_that_byte(monkeypatch):
+    """Python's UTF-8 mode (a C or POSIX locale) sets stdout up this way."""
+    pipe = _pipe(monkeypatch, errors="surrogateescape")
+    _output("plain").record({"k": "a\udcffb", "mixed": "\udcff\ud800\udc80"})
+    assert pipe.out_bytes() == b"k\ta\xffb\nmixed\t\xff\\ud800\x80\n"
+
+
+def test_setting_the_streams_up_twice_changes_nothing_more(monkeypatch):
+    _pipe(monkeypatch)
+    _output("json")
+    first = (sys.stdout.errors, sys.stderr.errors)
+    _output("json")
+    assert (sys.stdout.errors, sys.stderr.errors) == first
+    assert first[1] == "backslashreplace"  # stderr could always be written
+
+
+# ----- in a real process, with the streams Python itself sets up -----
+
+_SCRIPT = """
+from capital_cli.cli.output import Output
+out = Output(plain=True, no_color=True)
+out.record({"k": "\\ud800 \\udcff \\xd6"})
+out.note("note \\xd6 \\U0001f600")
+"""
+
+
+def _run(**env: str) -> subprocess.CompletedProcess:
+    clean = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+    return subprocess.run(  # noqa: S603 - this interpreter, a fixed script
+        [sys.executable, "-c", _SCRIPT], env={**clean, **env}, capture_output=True, check=False
+    )
+
+
+def test_real_pipe_in_utf8_mode():
+    done = _run(PYTHONUTF8="1")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.replace(b"\r\n", b"\n") == b"k\t\\ud800 \xff \xc3\x96\n"
+    assert "note Ö \U0001f600".encode() in done.stderr
+
+
+def test_real_pipe_in_an_encoding_that_lacks_characters():
+    done = _run(PYTHONUTF8="0", PYTHONIOENCODING="cp1252")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.replace(b"\r\n", b"\n") == b"k\t\\ud800 \\udcff \xd6\n"
+    # stderr is Python's own: what it lacks is written its way, as before.
+    assert b"note \xd6 \\U0001f600" in done.stderr
 
 
 def test_text_that_can_be_encoded_is_written_as_it_is(monkeypatch):

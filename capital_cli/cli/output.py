@@ -28,17 +28,54 @@ def resolve_no_color(flag: bool = False) -> bool:
     return False
 
 
-def _json_escape(error: UnicodeError) -> tuple[str, int]:
-    """Codec error handler: each character that cannot be encoded, as JSON escapes it."""
-    if not isinstance(error, UnicodeEncodeError):
-        raise error
+def _json_escape(error: UnicodeEncodeError) -> str:
+    """The characters that could not be encoded, as JSON escapes them.
+
+    Halves of a pair that stand next to each other come out as that pair, as they do
+    from ``json.dumps``. The broker's JSON cannot hold them that way.
+    """
     units = error.object[error.start : error.end].encode("utf-16-be", "surrogatepass")
-    escapes = (f"\\u{units[i]:02x}{units[i + 1]:02x}" for i in range(0, len(units), 2))
-    return "".join(escapes), error.end
+    return "".join(f"\\u{units[i]:02x}{units[i + 1]:02x}" for i in range(0, len(units), 2))
 
 
 _ESCAPE = "capctl-json-escape"
-codecs.register_error(_ESCAPE, _json_escape)
+# Error handlers that write every character in some way. A stream that has one of them
+# could always be written and is left as it is.
+_NEVER_RAISE = frozenset(
+    {"backslashreplace", "replace", "ignore", "xmlcharrefreplace", "namereplace"}
+)
+
+
+def _escaping_after(own: str) -> str:
+    """Name of an error handler: what ``own`` does, and a JSON escape where ``own`` raises.
+
+    Character by character, so that whatever the stream could write before is written
+    the same: ``surrogateescape`` (stdout in Python's UTF-8 mode) still turns the
+    surrogates that stand for a byte into that byte.
+    """
+    name = f"{_ESCAPE}+{own}"
+    with contextlib.suppress(LookupError):
+        codecs.lookup_error(name)
+        return name
+    first = codecs.lookup_error(own)
+
+    def handler(error: UnicodeError) -> tuple[str | bytes, int]:
+        if not isinstance(error, UnicodeEncodeError):
+            return first(error)
+        parts: list[str | bytes] = []
+        for at in range(error.start, error.end):
+            one = UnicodeEncodeError(error.encoding, error.object, at, at + 1, error.reason)
+            try:
+                parts.append(first(one)[0])
+            except UnicodeError:
+                parts.append(_json_escape(one))
+        if all(isinstance(part, str) for part in parts):
+            return "".join(str(part) for part in parts), error.end
+        encoded = (p if isinstance(p, bytes) else p.encode(error.encoding) for p in parts)
+        return b"".join(encoded), error.end
+
+    codecs.register_error(name, handler)
+    return name
 
 
 def _escape_what_cannot_be_written() -> None:
@@ -46,16 +83,23 @@ def _escape_what_cannot_be_written() -> None:
 
     The broker's answers are JSON, and JSON can hold half of a surrogate pair, which no
     encoding can write. By default stdout raises on it in the middle of the output,
-    possibly after an order was sent. In UTF-8 nothing else is affected. The escape
-    (``\\ud800``) is the one JSON itself uses, so JSON output stays valid and loses
-    nothing, also where the encoding lacks more characters than that.
+    possibly after an order was sent. The escape (``\\ud800``) is the one JSON itself
+    uses, so JSON output stays valid and loses nothing, also where the encoding lacks
+    more characters than that.
+
+    Only a stream that can raise is changed, and only for what it raised on. Python's own
+    stderr never raises. The change lasts for the process: these are its streams.
     """
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            # A stream that cannot be changed keeps its own behaviour.
-            with contextlib.suppress(Exception):
-                reconfigure(errors=_ESCAPE)
+        own = getattr(stream, "errors", None)
+        if reconfigure is None or not isinstance(own, str):
+            continue
+        if own in _NEVER_RAISE or own.startswith(_ESCAPE):
+            continue
+        # A stream that cannot be changed keeps its own behaviour.
+        with contextlib.suppress(Exception):
+            reconfigure(errors=_escaping_after(own))
 
 
 def _fmt(value: Any) -> str:
