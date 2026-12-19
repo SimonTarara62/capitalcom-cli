@@ -14,8 +14,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sent, which hid it. The same happened with any character that the encoding of a pipe
   or terminal lacks, for example on a Windows pipe. Such a character is now written to
   stdout as its JSON escape (`\ud800`), in table, plain and JSON output; JSON output
-  stays valid and loses nothing. Whatever could be written before is written as before,
-  and stderr, which never failed this way, is not changed.
+  stays valid and loses nothing. Whatever could be written before is written as before
+  (also a surrogate that Python's UTF-8 mode writes as a raw byte), and stderr, which
+  never failed this way, is not changed.
 
 ## [0.8.2] - 2026-12-19
 

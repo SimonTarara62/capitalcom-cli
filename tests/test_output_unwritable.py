@@ -149,6 +149,22 @@ def test_a_surrogate_that_stands_for_a_byte_is_still_written_as_that_byte(monkey
     assert pipe.out_bytes() == b"k\ta\xffb\nmixed\t\xff\\ud800\x80\n"
 
 
+def test_an_escape_is_written_in_the_encoding_of_the_stream(monkeypatch):
+    """Next to a surrogate written as its byte, too: the codec encodes the escape itself."""
+    pipe = _pipe(monkeypatch, "cp037", errors="surrogateescape")
+    _output("plain").record({"k": "\udcff\ud800"})
+    assert pipe.out_bytes() == "k\t".encode("cp037") + b"\xff" + "\\ud800\n".encode("cp037")
+
+
+def test_the_own_handler_of_a_stream_keeps_the_last_word_on_what_it_handles(monkeypatch):
+    import codecs
+
+    codecs.register_error("test-two-for-one", lambda error: ("?", error.start + 2))
+    pipe = _pipe(monkeypatch, "ascii", errors="test-two-for-one")
+    _output("plain").record({"k": "aÖÖb"})
+    assert pipe.out() == "k\ta?b\n"
+
+
 def test_setting_the_streams_up_twice_changes_nothing_more(monkeypatch):
     _pipe(monkeypatch)
     _output("json")
