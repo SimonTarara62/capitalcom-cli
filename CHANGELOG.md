@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-19
+
+Fixes for orders, accounts and identifiers, and a new release pipeline. Two entries
+change what scripts and existing setups see, so read them before you update: "An error
+after an order was sent no longer hides the order" (exit codes) and "Demo and live each
+keep their own login and selected account" (updating).
+
+Programs that depend on `capitalcom-cli` without pinning a version, such as the
+unofficial [Capital.com MCP Server](https://github.com/SimonTarara62/capitalcom-mcp-server)
+installed with pip or uvx, use 0.8.2 once they are installed or updated again. The
+Claude Desktop bundle of that server installs from a lock file and gets 0.8.2 with the
+server's next release.
+
 ### Changed
 - **Releases are built with pinned tools, carry signed provenance, and can be
   verified.** Each GitHub Release holds the wheel, the source distribution,
@@ -445,7 +458,8 @@ now stated precisely, and this release keeps to them.
 - Persistent state for trade previews and the daily order counter.
 - Documentation: getting-started, use cases, troubleshooting, contributing.
 
-[Unreleased]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.6.2...v0.7.0
