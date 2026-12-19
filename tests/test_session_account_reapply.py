@@ -9,7 +9,7 @@ from capital_cli.core.models import SessionTokens
 
 OWNER = session_mod.session_owner("demo", "id@example.com")
 # What a record saved with the key and password of these tests carries.
-MARK = session_mod.credentials_mark(OWNER, "k", "pw")
+MARK = session_mod.api_key_mark(OWNER, "k")
 
 
 class _Resp:
@@ -212,7 +212,7 @@ async def test_selection_persisted_and_survives_expired_tokens(env):
     stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
     get_state_store().save_session(
         OWNER, cst="C", x_security_token="X", last_used_at=stale,
-        account_id="B", selected_account_id="B", credentials=MARK,
+        account_id="B", selected_account_id="B", made_with=MARK,
     )
     sm2 = session_mod.SessionManager()
     sm2.client = _Client("A")
@@ -229,7 +229,7 @@ async def test_legacy_record_without_selection_restores(env):
 
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
-        OWNER, cst="C", x_security_token="X", last_used_at=now, account_id="A", credentials=MARK,
+        OWNER, cst="C", x_security_token="X", last_used_at=now, account_id="A", made_with=MARK,
     )
     sm = session_mod.SessionManager()
     assert sm.tokens is not None
@@ -254,7 +254,7 @@ async def test_selection_not_restored_across_environments(env):
     get_state_store().save_session(
         live, cst="C", x_security_token="X", last_used_at=now,
         account_id="B", selected_account_id="B",
-        credentials=session_mod.credentials_mark(live, "k", "pw"),
+        made_with=session_mod.api_key_mark(live, "k"),
     )
     sm = session_mod.SessionManager()  # demo
     assert sm.selected_account_id is None
@@ -296,7 +296,7 @@ async def test_non_string_selection_in_record_is_ignored(env):
     get_state_store().save_session(
         OWNER, cst="C", x_security_token="X", last_used_at=now,
         account_id="A", selected_account_id=["B"],  # type: ignore[arg-type]
-        credentials=MARK,
+        made_with=MARK,
     )
     sm = session_mod.SessionManager()
     assert sm.tokens is not None
@@ -329,7 +329,7 @@ async def test_pin_then_unpinned_process_with_expired_tokens_sends_no_put(monkey
     rec = get_state_store().load_session(OWNER)
     get_state_store().save_session(
         OWNER, cst="C", x_security_token="X", last_used_at=stale,
-        account_id=rec["account_id"], selected_account_id=rec.get("selected_account_id"), credentials=MARK,
+        account_id=rec["account_id"], selected_account_id=rec.get("selected_account_id"), made_with=MARK,
     )
     _env(monkeypatch, tmp_path)  # same state file, no pin
     sm2 = _sm(_Client("A"))
@@ -369,7 +369,7 @@ async def test_live_token_reconcile_with_pin_does_not_record_selection(monkeypat
     _env(monkeypatch, tmp_path, default="P")
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
-        OWNER, cst="C", x_security_token="X", last_used_at=now, account_id="A", credentials=MARK,
+        OWNER, cst="C", x_security_token="X", last_used_at=now, account_id="A", made_with=MARK,
     )
     sm = _sm(_Client("A"))
     assert sm.tokens is not None
@@ -460,7 +460,7 @@ def _live_cached(account_id, selected=None):
     now = datetime.now(timezone.utc).isoformat()
     get_state_store().save_session(
         OWNER, cst="C", x_security_token="X", last_used_at=now,
-        account_id=account_id, selected_account_id=selected, credentials=MARK,
+        account_id=account_id, selected_account_id=selected, made_with=MARK,
     )
 
 

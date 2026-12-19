@@ -7,15 +7,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
-- **A saved session is used only with the API key and password it was made with.**
-  After a new API key or password for the same login, capctl went on with the saved
-  session of the old ones until it ended, up to 10 minutes after its last use. It now
-  logs in again; the remembered account still applies. To tell, the state file holds a
-  shortened keyed hash of the password with the API key as its key, never the key or
-  the password (see "Session token caching" in `SECURITY.md`). **Updating:** the first
-  command after the update logs in once more, because a session saved by 0.8.2 does
-  not say what made it. While 0.8.2 and a newer version share one state file, the
-  newer one logs in again after each run of the older one.
+- **A saved session is used only with the API key it was made with.** After a new API
+  key for the same login, capctl went on with the saved session of the old key until it
+  ended, up to 10 minutes after its last use. It now logs in again; the remembered
+  account still applies. To tell, the state file holds a shortened hash of the API key
+  together with the hashed login, and nothing made from the password (see "Session token
+  caching" in `SECURITY.md`). A changed password alone, with the same key, still takes
+  effect at the next login only. **Updating:** the first command after the update logs
+  in once more, because a session saved by 0.8.2 does not say what made it. Version
+  0.8.2 itself ignores the mark: while it shares a state file with a newer version, it
+  still uses a session made with another key, and the newer one logs in again after each
+  run of the older one.
 
 ## [0.8.2] - 2026-12-19
 

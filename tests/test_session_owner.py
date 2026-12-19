@@ -90,18 +90,13 @@ async def test_state_file_does_not_name_the_login(run):
     assert "someone" not in text and "secret-key" not in text and "pw" not in text
 
 
-# ----- a saved login is used only with the API key and password it was made with -----
-
-OTHER_CREDENTIALS = pytest.mark.parametrize(
-    "other", [{"key": "new"}, {"password": "new"}], ids=["key", "password"]
-)
+# ----- a saved login is used only with the API key it was made with -----
 
 
-@OTHER_CREDENTIALS
-async def test_saved_session_is_not_used_with_another_key_or_password(run, other):
+async def test_saved_session_is_not_used_with_another_api_key(run):
     await _choose(run(), "B")
 
-    second = run(**other)
+    second = run(key="new")
     assert second.tokens is None and second.client.session_tokens is None
     assert second.account_id is None and not second.get_status().logged_in
     assert second.selected_account_id == "B"  # the remembered account still applies
@@ -111,30 +106,34 @@ async def test_saved_session_is_not_used_with_another_key_or_password(run, other
     assert (second.account_id, second.client.puts) == ("B", [{"accountId": "B"}])
 
 
-@OTHER_CREDENTIALS
-async def test_each_change_of_key_or_password_logs_in_again(run, other):
+async def test_each_change_of_api_key_logs_in_again(run):
     await _choose(run(), "B")
-    await run(**other).ensure_logged_in()
-    assert run(**other, broker_account="B").tokens is not None  # its own login is reused
-    assert run().tokens is None  # and the first key and password have none any more
+    await run(key="new").ensure_logged_in()
+    assert run(key="new", broker_account="B").tokens is not None  # its own login is reused
+    assert run().tokens is None  # and the first key has none any more
 
 
-@OTHER_CREDENTIALS
-async def test_other_credentials_without_a_selected_account_start_on_the_default(run, other):
+async def test_another_api_key_without_a_selected_account_starts_on_the_default(run):
     await run().ensure_logged_in()
 
-    second = run(**other)
+    second = run(key="new")
     assert second.tokens is None and second.selected_account_id is None
     await second.ensure_logged_in()
     assert (second.account_id, second.client.puts) == ("A", [])
 
 
-async def test_session_saved_without_its_credentials_mark_is_not_used(run):
-    """A record of 0.8.2 does not say which key and password made it."""
+async def test_another_api_key_that_never_logs_in_leaves_the_saved_session(run):
+    await run().ensure_logged_in()
+    run(key="new")  # a status read, or a command that fails before its login
+    assert run().tokens is not None
+
+
+async def test_session_saved_without_its_mark_is_not_used(run):
+    """A record of 0.8.2 does not say which API key made it."""
     await _choose(run(), "B")
     data = json.loads(run.file.read_text())
     (record,) = data["sessions"].values()
-    assert isinstance(record.pop("credentials"), str)
+    assert isinstance(record.pop("made_with"), str)
     run.file.write_text(json.dumps(data))
 
     again = run()
@@ -148,39 +147,36 @@ async def test_logout_forgets_the_account_whatever_made_the_saved_session(run):
     assert run().tokens is None and run().selected_account_id is None
 
 
-def test_credentials_mark_needs_the_api_key_to_check_a_password():
-    """The key is long, random and never stored, so the mark gives a password guess nothing."""
-    import hashlib
-
-    mark = session_mod.credentials_mark
-    plain = {
-        hashlib.sha256(text.encode()).hexdigest()[:16]
-        for text in ("pw", "k", "kpw", "pwk", "k:pw", "k\0pw", "demo:1\0pw")
-    }
-    assert mark("demo:1", "k", "pw") not in plain
-    marks = {
-        mark(owner, key, password)
-        for owner in ("demo:1", "live:1")
-        for key in ("k", "K", "k2")
-        for password in ("pw", "PW", "pw2", "")
-    }
-    assert len(marks) == 24 and all(len(m) == 16 for m in marks)
-    assert mark("demo:1", "k\udcff", "p\udcff")  # a value read from undecodable bytes
-
-
-async def test_state_file_holds_neither_key_nor_password(run):
-    await _choose(run(key="secret-key", password="secret-password"), "B")
-    text = run.file.read_text()
-    assert "secret-key" not in text and "secret-password" not in text
-    (record,) = json.loads(text)["sessions"].values()
+async def test_nothing_made_from_the_password_is_saved(run):
+    """Whoever has the API key too could otherwise try out passwords against the file."""
+    await _choose(run(key="secret-key", password="one"), "B")
+    first = run.file.read_text()
+    assert "secret-key" not in first and "one" not in first
+    (record,) = json.loads(first)["sessions"].values()
     assert sorted(record) == [
         "account_id",
-        "credentials",
         "cst",
         "last_used_at",
+        "made_with",
         "selected_account_id",
         "x_security_token",
     ]
+
+    again = run(key="secret-key", password="two")
+    assert again.tokens is not None  # same key: the saved session is used
+    (record_again,) = json.loads(run.file.read_text())["sessions"].values()
+    assert record_again["made_with"] == record["made_with"]
+
+
+def test_api_key_mark_tells_keys_and_logins_apart():
+    import hashlib
+
+    mark = session_mod.api_key_mark
+    marks = {mark(owner, key) for owner in ("demo:1", "live:1") for key in ("k", "K", "k2", "")}
+    assert len(marks) == 8 and all(len(m) == 16 for m in marks)
+    # Not the plain hash of the key, which could be compared with one from elsewhere.
+    assert mark("demo:1", "k") != hashlib.sha256(b"k").hexdigest()[:16]
+    assert mark("demo:1", "k\udcff")  # a value read from undecodable bytes
 
 
 # ----- the one record of versions up to 0.8.1, which may still use the same file -----
