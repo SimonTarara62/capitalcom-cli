@@ -240,7 +240,9 @@ short-lived session token persist in `~/.config/capital-cli/state.json`
 (mode `0600`, override with `CAPCTL_STATE_FILE`) so they survive between
 commands. Expired previews are removed whenever a preview is saved, and executed
 ones after 24 hours (or the preview lifetime, if that is longer). Deleting the file is safe (you'll just lose unexecuted previews
-and have to log in again). Your API key/password are never written there.
+and have to log in again). Your API key/password are never written there; a saved
+session carries a shortened, slow hash that tells whether it was made with the current API key
+(see "Session token caching" in `SECURITY.md`).
 
 ## Still stuck?
 

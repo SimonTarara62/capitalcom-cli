@@ -132,7 +132,7 @@ def harness(monkeypatch):
             opened.append((conn, kw["additional_headers"]))
             return conn
 
-        monkeypatch.setattr(ws_mod.websockets, "connect", _connect)
+        monkeypatch.setattr(ws_mod, "_Connect", _connect)
         client = WebSocketClient()
         session = _FakeSessionManager()
         client.session_manager = session  # type: ignore[assignment]

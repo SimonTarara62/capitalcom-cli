@@ -7,6 +7,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- **A redirect is an error, not a success.** An answer with a 3xx status, for example
+  from a proxy or a sign-in page between you and the broker, was taken for a result:
+  `watchlist delete` and `watchlist remove` reported "deleted" and "removed",
+  `session ping` reported "ok", and other commands failed while reading the empty
+  answer. Every request now fails with `UPSTREAM_ERROR` (exit code 7) and names the
+  status and the host the redirect points to. For a request that changes something the
+  message says that the broker may have processed it: check before repeating it. An
+  order answered this way stays counted and its preview stays used.
+- **The streaming connection no longer follows a redirect.** With recent versions of
+  `websockets`, a redirect answered to the `stream` commands' connection was followed,
+  also to another host, and the session tokens went along. The connection now fails with
+  `UPSTREAM_ERROR` instead. Requests to the REST API never followed one.
+- **A saved session is used only with the API key it was made with.** After a new API
+  key for the same login, capctl went on with the saved session of the old key until it
+  ended, up to 10 minutes after its last use. It now logs in again; the remembered
+  account still applies. To tell, the state file holds a shortened, deliberately slow
+  hash of the API key, and nothing made from the password (see "Session token caching"
+  in `SECURITY.md`). A changed password alone, with the same key, still takes effect at
+  the next login only. **Updating:** the first command after the update logs
+  in once more, because a session saved by 0.8.2 does not say what made it. Version
+  0.8.2 itself ignores the mark: while it shares a state file with a newer version, it
+  still uses a session made with another key, and the newer one logs in again after each
+  run of the older one that logs in or switches the account.
 - **A character that cannot be written no longer ends a command.** The broker's
   answers are JSON, which can hold half of a surrogate pair; no encoding can write
   that. A command whose result held one stopped with a Python error in the middle of
