@@ -305,13 +305,17 @@ async def test_a_5xx_rate_limit_on_a_session_call_is_not_called_processed(monkey
     """Logging in, switching the account and logging out change nothing that could be doubled."""
     from capital_cli.core.errors import RateLimitedError
 
-    client, _ = _wire(monkeypatch, [_Reply(503, {"errorCode": "error.too-many.requests"})])
+    client, sent = _wire(
+        monkeypatch, [_Reply(503, {"errorCode": "error.too-many.requests"}), _Reply(200)]
+    )
 
     kwargs = {"json": {"x": 1}} if verb in ("post", "put") else {}
     with pytest.raises(RateLimitedError) as exc:
         await getattr(client, verb)("/session", **kwargs)
 
+    assert exc.value.details["status_code"] == 503
     assert "may have processed" not in exc.value.message
+    assert len(sent) == 1
 
 
 @pytest.mark.parametrize(

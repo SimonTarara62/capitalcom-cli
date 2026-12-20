@@ -56,9 +56,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A rate limit answered with an HTTP 5xx no longer reads like a refusal.** When the
   broker answers a request that changes something (an order, a close, a cancel, an
   amend, a watchlist or preferences change) with a 5xx status and the code
-  `error.too-many.requests`, the `RATE_LIMITED` message now ends with the sentence every
-  other 5xx carries: "The broker may have processed this request: check the current
-  state before repeating it." The text of that sentence is unchanged. Such an order
+  `error.too-many.requests`, the `RATE_LIMITED` message now ends with the sentence that
+  other changing requests carry on a 5xx: "The broker may have processed this request:
+  check the current state before repeating it." The text of that sentence is unchanged. Such an order
   already kept its preview and its place in the day's order count; only the message did
   not say so. HTTP 429, or the code with another 4xx status, stays a refusal.
 
