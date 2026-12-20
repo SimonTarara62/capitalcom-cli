@@ -299,10 +299,11 @@ async def test_order_that_cannot_be_counted_is_not_sent(on_b, change, reuse, mon
         (_Http(400, {"errorCode": "error.invalid.stoploss"}), 0),
         (_Http(429, {"errorCode": "error.too-many.requests"}), 0),
         (_Http(502, {}), 1),
+        (_Http(503, {"errorCode": "error.too-many.requests"}), 1),
         (httpx.ReadTimeout("timed out"), 1),
         (httpx.ReadError("connection reset"), 1),
     ],
-    ids=["refused", "rate_limit", "bad_gateway", "timeout", "dropped"],
+    ids=["refused", "rate_limit", "bad_gateway", "rate_limit_5xx", "timeout", "dropped"],
 )
 @every_execute
 async def test_only_a_refused_order_is_not_counted(
@@ -456,6 +457,29 @@ async def test_request_without_a_clear_answer_may_have_been_processed(
     assert isinstance(error, UpstreamError), error
     assert error.code == ErrorCode.UPSTREAM_ERROR
     assert "may have processed" in error.message and "before repeating" in error.message
+
+
+@pytest.mark.parametrize("status", [500, 503])
+@pytest.mark.parametrize("resent", [False, True], ids=["first", "after_401"])
+@every_change
+async def test_a_5xx_rate_limit_may_have_been_processed(on_b, change, status, resent):
+    """Only a 4xx is a refusal: the rate-limit code in a 5xx body does not make it one."""
+    if resent:
+        hold = on_b.broker.hold(change)
+        hold.refusal = _Http(401, {"errorCode": "error.invalid.session.token"})
+        task = asyncio.create_task(_send(on_b, change))
+        await hold.arrived.wait()
+        hold.release.set()
+    else:
+        task = _send(on_b, change)
+    _answer(on_b, change, _Http(status, {"errorCode": "error.too-many.requests"}))
+    error = (await _finish(task))[0]
+    assert on_b.broker.calls.count(change) == 1 + resent
+    assert isinstance(error, UpstreamError), error
+    assert error.code == ErrorCode.RATE_LIMITED
+    assert error.message.endswith(
+        "The broker may have processed this request: check the current state before repeating it."
+    )
 
 
 @pytest.mark.parametrize(

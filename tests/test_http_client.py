@@ -273,6 +273,58 @@ def test_rate_limited_order_releases_the_preview_claim():
     assert order_definitely_not_accepted(exc) is True
 
 
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+@pytest.mark.parametrize("verb", ["get", "post", "put", "delete"])
+async def test_a_5xx_that_names_the_rate_limit_may_have_been_processed(monkeypatch, verb, status):
+    """A 4xx says the broker refused a change. A 5xx does not, whatever code its body has."""
+    from capital_cli.core.errors import ErrorCode, RateLimitedError
+    from capital_cli.core.http_client import _MAY_BE_PROCESSED
+    from capital_cli.core.risk import order_definitely_not_accepted
+
+    client, sent = _wire(
+        monkeypatch, [_Reply(status, {"errorCode": "error.too-many.requests"}), _Reply(200)]
+    )
+
+    kwargs = {"json": {"x": 1}} if verb in ("post", "put") else {}
+    with pytest.raises(RateLimitedError) as exc:
+        await getattr(client, verb)("/positions/D1", **kwargs)
+
+    assert exc.value.code == ErrorCode.RATE_LIMITED
+    assert exc.value.details["status_code"] == status
+    assert exc.value.details["broker_error_code"] == "error.too-many.requests"
+    assert "rate limit" in exc.value.message
+    assert exc.value.message.endswith(_MAY_BE_PROCESSED) == (verb != "get")
+    assert exc.value.message.count(_MAY_BE_PROCESSED) == (verb != "get")
+    assert len(sent) == 1  # never sent again
+    # The order keeps its preview and its place in the day's count.
+    assert order_definitely_not_accepted(exc.value) is False
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _Reply(429, {"errorCode": "error.too-many.requests"}),
+        _Reply(429, {}),
+        _Reply(400, {"errorCode": "error.too-many.requests"}),
+    ],
+)
+@pytest.mark.parametrize("verb", ["post", "put", "delete"])
+async def test_a_4xx_rate_limit_is_a_refusal(monkeypatch, verb, reply):
+    from capital_cli.core.errors import RateLimitedError
+    from capital_cli.core.http_client import WAIT_BEFORE_REPEATING
+    from capital_cli.core.risk import order_definitely_not_accepted
+
+    client, _ = _wire(monkeypatch, [reply])
+
+    kwargs = {"json": {"x": 1}} if verb in ("post", "put") else {}
+    with pytest.raises(RateLimitedError) as exc:
+        await getattr(client, verb)("/positions/D1", **kwargs)
+
+    assert "may have processed" not in exc.value.message
+    assert exc.value.message.endswith(WAIT_BEFORE_REPEATING)
+    assert order_definitely_not_accepted(exc.value) is True
+
+
 def test_local_rate_limit_code_is_unchanged():
     from capital_cli.core.errors import ErrorCode, RateLimitError
 
