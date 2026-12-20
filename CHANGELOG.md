@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-20
+
 ### Fixed
 - **A redirect is an error, not a success.** An answer with a 3xx status, for example
   from a proxy or a sign-in page between you and the broker, was taken for a result:
@@ -514,7 +516,8 @@ now stated precisely, and this release keeps to them.
 - Persistent state for trade previews and the daily order counter.
 - Documentation: getting-started, use cases, troubleshooting, contributing.
 
-[Unreleased]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/SimonTarara62/capitalcom-cli/compare/v0.7.0...v0.8.0
