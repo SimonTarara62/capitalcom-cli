@@ -300,6 +300,20 @@ async def test_a_5xx_that_names_the_rate_limit_may_have_been_processed(monkeypat
     assert order_definitely_not_accepted(exc.value) is False
 
 
+@pytest.mark.parametrize("verb", ["post", "put", "delete"])
+async def test_a_5xx_rate_limit_on_a_session_call_is_not_called_processed(monkeypatch, verb):
+    """Logging in, switching the account and logging out change nothing that could be doubled."""
+    from capital_cli.core.errors import RateLimitedError
+
+    client, _ = _wire(monkeypatch, [_Reply(503, {"errorCode": "error.too-many.requests"})])
+
+    kwargs = {"json": {"x": 1}} if verb in ("post", "put") else {}
+    with pytest.raises(RateLimitedError) as exc:
+        await getattr(client, verb)("/session", **kwargs)
+
+    assert "may have processed" not in exc.value.message
+
+
 @pytest.mark.parametrize(
     "reply",
     [
