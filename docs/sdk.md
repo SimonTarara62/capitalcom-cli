@@ -135,7 +135,9 @@ and counts as done.
   `RateLimitedError` — a subclass of `UpstreamError` with code `RATE_LIMITED`
   and the broker code in the message and in `exc.details["broker_error_code"]`.
   It is never retried automatically, and it keeps this code when it happens
-  during a re-login. `RATE_LIMITED_LOCAL` remains the code of the local limiter. Broker limits: logins 1 per second and 20 per 5 minutes per
+  during a re-login. With a 4xx status the broker refused the request. With a 5xx
+  status that is not certain: the message of a request that changes something then
+  says that the broker may have processed it. `RATE_LIMITED_LOCAL` remains the code of the local limiter. Broker limits: logins 1 per second and 20 per 5 minutes per
   API key (shared by everything that uses the key) and 500 per 5 minutes per IP
   address; order creation 1000 per hour on live and demo, amends of pending
   orders included; otherwise 10 requests per second per endpoint.

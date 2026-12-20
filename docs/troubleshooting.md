@@ -185,7 +185,9 @@ and never sends the request again by itself. The limits Capital.com documents:
   pending (working) order counts against the same limit.
 - **Everything else:** 10 requests per second per endpoint.
 
-A rate-limited order or amend was not processed; wait, then check
+An order or amend refused with HTTP 429 (or another 4xx) was not processed. With an
+HTTP 5xx that is not certain, and the message says that the broker may have processed
+the request. In both cases wait, then check
 `capctl trade positions` / `capctl trade orders` before repeating it. On login,
 wait a couple of minutes. Scripts that fire many capctl commands in a tight
 loop should pause ~1 second between them. By default capctl caches the

@@ -394,9 +394,16 @@ class CapitalClient:
                     # The broker's own limit (logins, order creation, amends of
                     # pending orders). Never sent again automatically.
                     broker_code = _broker_error_code(response) or TOO_MANY_REQUESTS
-                    raise RateLimitedError(
+                    message = (
                         f"HTTP {response.status_code}: {broker_code}. The broker's rate "
-                        f"limit was reached. {WAIT_BEFORE_REPEATING}",
+                        f"limit was reached. {WAIT_BEFORE_REPEATING}"
+                    )
+                    if changes and response.status_code >= 500:
+                        # Only a 4xx says that the broker refused a change, whatever
+                        # code the body of a 5xx has.
+                        message = f"{message} {_MAY_BE_PROCESSED}"
+                    raise RateLimitedError(
+                        message,
                         status_code=response.status_code,
                         response_body=error_body,
                         broker_error_code=broker_code,

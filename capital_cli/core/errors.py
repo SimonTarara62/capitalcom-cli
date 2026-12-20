@@ -186,12 +186,14 @@ class UpstreamError(CapitalCLIError):
 
 
 class RateLimitedError(UpstreamError):
-    """The broker refused the request because a rate limit was reached.
+    """The broker answered that a rate limit was reached.
 
     Raised for HTTP 429 or the broker code ``error.too-many.requests``. The
-    request was not processed and is never sent again automatically. A subclass
-    of ``UpstreamError`` (same ``details``), so existing handlers still catch it;
-    only ``code`` differs: ``RATE_LIMITED``.
+    request is never sent again automatically. With a 4xx status the broker
+    refused it. With a 5xx status that is not certain: the message of a request
+    that changes something then says that the broker may have processed it. A
+    subclass of ``UpstreamError`` (same ``details``), so existing handlers still
+    catch it; only ``code`` differs: ``RATE_LIMITED``.
     """
 
     def __init__(

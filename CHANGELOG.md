@@ -53,6 +53,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   order and `capctl doctor` now end with an error that names the file. Some such entries
   used to end with a Python error; none is now read as "no orders today". A whole number
   written as `3.0` is read as 3.
+- **A rate limit answered with an HTTP 5xx no longer reads like a refusal.** When the
+  broker answers a request that changes something (an order, a close, a cancel, an
+  amend, a watchlist or preferences change) with a 5xx status and the code
+  `error.too-many.requests`, the `RATE_LIMITED` message now ends with the sentence every
+  other 5xx carries: "The broker may have processed this request: check the current
+  state before repeating it." The text of that sentence is unchanged. Such an order
+  already kept its preview and its place in the day's order count; only the message did
+  not say so. HTTP 429, or the code with another 4xx status, stays a refusal.
 
 ## [0.8.2] - 2026-12-19
 
